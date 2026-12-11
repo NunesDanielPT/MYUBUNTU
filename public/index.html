@@ -1,0 +1,236 @@
+<!DOCTYPE html>
+<html lang="pt-PT">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>MYUBUNTU</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='14' fill='%23e95420'/><circle cx='16' cy='16' r='6' fill='none' stroke='white' stroke-width='3'/></svg>">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div class="bg-glow"></div>
+
+  <header class="top">
+    <div class="brand">
+      <div class="logo"><span></span></div>
+      <div>
+        <h1 id="hostname">—</h1>
+        <div class="sub" id="hostsub">a ligar…</div>
+      </div>
+    </div>
+    <div class="chips" id="chips"></div>
+    <div class="conn" id="conn"><i></i><span>offline</span></div>
+  </header>
+
+  <main>
+    <!-- KPIs -->
+    <section class="kpis">
+      <div class="card kpi">
+        <div class="kpi-label"><span class="dot dl"></span>Download hoje</div>
+        <div class="kpi-value" id="k-dl">—</div>
+        <div class="kpi-foot" id="k-dl-foot">&nbsp;</div>
+      </div>
+      <div class="card kpi">
+        <div class="kpi-label"><span class="dot ul"></span>Upload hoje</div>
+        <div class="kpi-value" id="k-ul">—</div>
+        <div class="kpi-foot" id="k-ul-foot">&nbsp;</div>
+      </div>
+      <div class="card kpi">
+        <div class="kpi-label">Pico de hoje</div>
+        <div class="kpi-value small2"><span class="arrow dl">↓</span><span id="k-pdl">—</span></div>
+        <div class="kpi-value small2"><span class="arrow ul">↑</span><span id="k-pul">—</span></div>
+      </div>
+      <div class="card kpi live">
+        <div class="kpi-label">Agora <span class="pulse"></span></div>
+        <div class="kpi-row">
+          <div><span class="arrow dl">↓</span><b id="k-rdl">—</b></div>
+          <div><span class="arrow ul">↑</span><b id="k-rul">—</b></div>
+        </div>
+        <canvas class="spark" id="spark-net"></canvas>
+      </div>
+    </section>
+
+    <!-- Network -->
+    <section class="card net">
+      <div class="card-head">
+        <h2>Tráfego de rede</h2>
+        <div class="tabs" id="range-tabs">
+          <button data-r="live">Ao vivo</button>
+          <button data-r="today">24h</button>
+          <button data-r="5">5d</button>
+          <button data-r="10">10d</button>
+          <button data-r="30" class="on">30d</button>
+          <button data-r="60">60d</button>
+          <button data-r="120">120d</button>
+          <button data-r="year">Ano</button>
+        </div>
+      </div>
+      <div class="legend"><span><i class="dl"></i>Download</span><span><i class="ul"></i>Upload</span><span class="muted" id="net-ifaces"></span></div>
+      <div class="chart-wrap"><canvas id="net-chart"></canvas><canvas id="net-live" class="hidden"></canvas></div>
+      <div class="net-sum" id="net-sum"></div>
+    </section>
+
+    <!-- System -->
+    <section class="sys">
+      <div class="card gauge-card">
+        <div class="card-head"><h2>CPU</h2><span class="muted" id="cpu-model"></span></div>
+        <div class="gauge-row">
+          <div class="ring" id="ring-cpu"></div>
+          <div class="gauge-side">
+            <div class="stat"><span>Temperatura</span><b id="cpu-temp">—</b></div>
+            <div class="stat"><span>Load 1/5/15</span><b id="cpu-load">—</b></div>
+            <div class="stat"><span>Uptime</span><b id="cpu-up">—</b></div>
+          </div>
+        </div>
+        <div class="cores" id="cores"></div>
+        <canvas class="spark tall" id="spark-cpu"></canvas>
+      </div>
+
+      <div class="card gauge-card">
+        <div class="card-head"><h2>Memória RAM</h2><span class="muted" id="mem-total"></span></div>
+        <div class="gauge-row">
+          <div class="ring" id="ring-mem"></div>
+          <div class="gauge-side">
+            <div class="stat"><span>Em uso</span><b id="mem-used">—</b></div>
+            <div class="stat"><span>Disponível</span><b id="mem-avail">—</b></div>
+            <div class="stat"><span>Cache</span><b id="mem-cache">—</b></div>
+          </div>
+        </div>
+        <div class="bar-line"><span>Swap</span><div class="bar"><i id="swap-bar"></i></div><b id="swap-txt">—</b></div>
+        <canvas class="spark tall" id="spark-mem"></canvas>
+      </div>
+
+      <div class="card gauge-card power">
+        <div class="card-head"><h2>Energia</h2><span class="muted" id="pw-src"></span></div>
+        <div class="watts"><b id="pw-now">—</b><span>W</span></div>
+        <div class="pw-stats">
+          <div class="stat"><span>Média 5 min</span><b id="pw-avg">—</b></div>
+          <div class="stat"><span>Máx 5 min</span><b id="pw-max">—</b></div>
+          <div class="stat"><span>Estimativa/dia</span><b id="pw-day">—</b></div>
+        </div>
+        <div class="pw-domains" id="pw-domains"></div>
+        <canvas class="spark tall" id="spark-pw"></canvas>
+        <div class="fans" id="fans"></div>
+      </div>
+    </section>
+
+    <!-- Disks -->
+    <section class="card">
+      <div class="card-head"><h2>Discos</h2><span class="muted">uso e atividade em tempo real</span></div>
+      <div class="disks" id="fs-list"></div>
+      <div class="dio" id="dio-list"></div>
+    </section>
+
+    <!-- Stacks -->
+    <section class="card">
+      <div class="card-head">
+        <h2>Stacks &amp; Containers</h2>
+        <div class="head-actions">
+          <input id="stack-filter" class="input" placeholder="Filtrar…">
+          <button class="btn ghost" id="stacks-refresh" title="Atualizar">⟳</button>
+        </div>
+      </div>
+      <div class="stacks" id="stacks"><div class="empty">A carregar…</div></div>
+    </section>
+
+    <!-- Speedtest -->
+    <section class="card speed">
+      <div class="card-head"><h2>Speedtest</h2><span class="muted" id="st-status"></span></div>
+      <div class="speed-grid">
+        <div class="speed-gauge">
+          <svg viewBox="0 0 240 150" id="st-gauge"></svg>
+          <div class="st-readout">
+            <div class="st-phase" id="st-phase">Pronto</div>
+            <div class="st-big"><b id="st-val">0</b><span>Mb/s</span></div>
+          </div>
+          <div class="st-results">
+            <div><span>Ping</span><b id="st-ping">—</b></div>
+            <div><span>Jitter</span><b id="st-jit">—</b></div>
+            <div><span class="arrow dl">↓</span><b id="st-down">—</b></div>
+            <div><span class="arrow ul">↑</span><b id="st-up">—</b></div>
+          </div>
+          <div class="st-server muted" id="st-server">&nbsp;</div>
+        </div>
+        <div class="speed-actions">
+          <button class="st-btn" id="st-auto">
+            <span class="st-ico">🌍</span>
+            <span><b>Internet</b><small>servidor automático mais próximo</small></span>
+          </button>
+          <div class="st-btn as-div">
+            <span class="st-ico"><i class="flag-pt"></i></span>
+            <span class="grow"><b>Servidor em Portugal</b>
+              <select id="st-servers" class="input"><option value="">a carregar servidores…</option></select>
+            </span>
+            <button class="btn" id="st-pt">Testar</button>
+          </div>
+          <button class="st-btn" id="st-lan">
+            <span class="st-ico">🏠</span>
+            <span><b>Rede local</b><small>deste dispositivo até ao servidor</small></span>
+          </button>
+          <div class="st-hist">
+            <div class="st-hist-head"><span>Histórico</span><button class="link" id="st-clear">limpar</button></div>
+            <div id="st-history"></div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <footer class="foot">MYUBUNTU · <a href="https://github.com/NunesDanielPT/MYUBUNTU" target="_blank" rel="noopener">GitHub</a></footer>
+  </main>
+
+  <!-- Stack drawer -->
+  <div class="overlay" id="drawer-ov"></div>
+  <aside class="drawer" id="drawer">
+    <div class="drawer-head">
+      <div>
+        <div class="muted small" id="dr-kind">stack</div>
+        <h2 id="dr-title">—</h2>
+      </div>
+      <div class="head-actions">
+        <button class="btn ok" id="dr-start">▶ Iniciar stack</button>
+        <button class="btn danger" id="dr-stop">■ Parar stack</button>
+        <button class="btn ghost" id="dr-close">✕</button>
+      </div>
+    </div>
+    <div class="tabs dr-tabs">
+      <button data-t="containers" class="on">Containers</button>
+      <button data-t="editor">Editor</button>
+    </div>
+    <div class="dr-body" id="dr-containers"></div>
+    <div class="dr-body hidden" id="dr-editor">
+      <div class="ed-info muted" id="ed-info"></div>
+      <div class="editor">
+        <pre class="gutter" id="ed-gutter"></pre>
+        <textarea id="ed-text" spellcheck="false" wrap="off"></textarea>
+      </div>
+      <div class="env-head"><b>Variáveis de ambiente</b><button class="link" id="env-add">+ adicionar</button></div>
+      <div id="env-list" class="env-list"></div>
+      <div class="ed-actions">
+        <label><input type="checkbox" id="ed-pull"> Fazer pull das imagens</label>
+        <label><input type="checkbox" id="ed-prune"> Remover serviços órfãos</label>
+        <button class="btn primary" id="ed-save">Guardar &amp; redeploy</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Logs modal -->
+  <div class="modal hidden" id="logs">
+    <div class="modal-box">
+      <div class="drawer-head">
+        <h2 id="logs-title">Logs</h2>
+        <div class="head-actions">
+          <label class="muted small"><input type="checkbox" id="logs-follow" checked> auto-atualizar</label>
+          <button class="btn ghost" id="logs-close">✕</button>
+        </div>
+      </div>
+      <pre id="logs-body"></pre>
+    </div>
+  </div>
+
+  <div class="toasts" id="toasts"></div>
+  <div class="tip" id="tip"></div>
+
+  <script src="/charts.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>

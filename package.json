@@ -1,0 +1,9 @@
+{
+  "name": "myubuntu",
+  "version": "1.0.0",
+  "description": "Visual self-hosted dashboard for an Ubuntu Docker server: network traffic, CPU, RAM, disks, power, Portainer stacks and speed tests.",
+  "main": "server/index.js",
+  "scripts": { "start": "node server/index.js" },
+  "license": "MIT",
+  "engines": { "node": ">=20" }
+}

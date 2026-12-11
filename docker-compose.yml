@@ -1,0 +1,37 @@
+# MYUBUNTU — visual dashboard for the Ubuntu Docker host
+# Deploy:  Portainer > Stacks > Add stack > Repository (this repo)  — or —  docker compose up -d --build
+services:
+  myubuntu:
+    build: .
+    image: myubuntu:latest
+    container_name: myubuntu
+    restart: unless-stopped
+    ports:
+      - "${DASH_PORT:-8088}:8080"
+    environment:
+      - TZ=Europe/Lisbon
+      - HOST_NAME=${HOST_NAME:-UBUNTUSV2026}
+      - HOST_IP=${HOST_IP:-192.168.0.221}
+      # Portainer API (create the token in Portainer > My account > Access tokens)
+      - PORTAINER_URL=${PORTAINER_URL:-}
+      - PORTAINER_TOKEN=${PORTAINER_TOKEN}
+      - PORTAINER_ENDPOINT_ID=${PORTAINER_ENDPOINT_ID:-}
+      # Optional: comma-separated list of interfaces to count (default: all physical ones)
+      - NET_IFACES=${NET_IFACES:-}
+      # Optional basic auth for the dashboard (strongly recommended)
+      - DASH_USER=${DASH_USER:-}
+      - DASH_PASSWORD=${DASH_PASSWORD:-}
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/hostfs:ro,rslave
+      - myubuntu_data:/data
+    networks:
+      - networksv2026
+
+networks:
+  networksv2026:
+    external: true
+
+volumes:
+  myubuntu_data:
