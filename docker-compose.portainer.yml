@@ -9,6 +9,8 @@ services:
       - "8088:8080"
     environment:
       - TZ=Europe/Lisbon
+      # Speed test engine: auto (Ookla, fallback Cloudflare) | ookla | cloudflare
+      - SPEEDTEST_ENGINE=${SPEEDTEST_ENGINE:-auto}
       - HOST_NAME=UBUNTUSV2026
       - HOST_IP=192.168.0.221
       - PORTAINER_URL=https://192.168.0.221:9443

@@ -90,6 +90,7 @@ docker compose up -d --build
 | `DASH_USER` / `DASH_PASSWORD` | empty | Enables HTTP basic auth. **Strongly recommended.** |
 | `NET_IFACES` | auto | Comma-separated interfaces to count, e.g. `enp0s25,wlp3s0`. By default all physical NICs are counted (lo, docker, veth, br-, wg, tailscale… are ignored). |
 | `TZ` | `Europe/Lisbon` | Used for day boundaries in the history. |
+| `SPEEDTEST_ENGINE` | `auto` | `auto` = Ookla (2 tries) then Cloudflare fallback · `ookla` · `cloudflare` (no Ookla at all). |
 
 ---
 
@@ -145,7 +146,8 @@ flowchart LR
 | Energy card says *"sensor indisponível"* | No readable RAPL counters. Check `ls /sys/class/powercap` on the host; some kernels need the `intel_rapl_common` module. |
 | Stacks: *"Portainer inacessível"* | Set `PORTAINER_URL` explicitly (e.g. `https://192.168.0.221:9443`). |
 | *Recreate* fails | Needs a recent Portainer 2.x. Use *Editor → Redeploy* with *pull* instead. |
-| Speed test server list empty | The Ookla CLI needs outbound internet; check DNS / firewall on the server. |
+| `Configuration - Could not retrieve or read configuration` | The Ookla CLI can't reach speedtest.net from the container (DNS, IPv6, firewall or an ad-blocking DNS like AdGuard/Pi-hole). MYUBUNTU now retries and **falls back to Cloudflare automatically**. To debug: `docker exec myubuntu speedtest --accept-license --accept-gdpr` and `docker exec myubuntu nslookup www.speedtest.net`. Or set `SPEEDTEST_ENGINE=cloudflare`. |
+| Portugal server list says *Ookla indisponível* | Same cause as above — the server list comes from Ookla. The **Internet** button still works via Cloudflare. |
 
 ---
 

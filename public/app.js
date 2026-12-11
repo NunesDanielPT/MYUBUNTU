@@ -596,6 +596,8 @@
         break;
       }
       case 'error': setBusy(false); $('#st-phase').textContent = 'erro'; toast('Speedtest: ' + ev.message, 'err'); break;
+      case 'retry': $('#st-phase').textContent = 'a repetir…'; break;
+      case 'fallback': resetReadout(); $('#st-phase').textContent = 'cloudflare'; toast(ev.message); break;
       case 'history': loadSpeedHistory(); break;
       default: break;
     }
@@ -622,7 +624,7 @@
       sel.innerHTML = use.map(s => `<option value="${s.id}" data-label="${esc(s.name + ' — ' + s.location)}">${esc(s.name)} — ${esc(s.location)}${pt.length ? '' : ' (' + esc(s.country) + ')'}</option>`).join('') || '<option value="">sem servidores</option>';
       const saved = localStorage.getItem('stServer');
       if (saved && use.some(s => String(s.id) === saved)) sel.value = saved;
-    } catch (e) { sel.innerHTML = `<option value="">indisponível: ${esc(e.message).slice(0, 60)}</option>`; }
+    } catch (e) { sel.innerHTML = `<option value="">Ookla indisponível — usa o botão Internet</option>`; sel.title = e.message; }
   }
   $('#st-servers').addEventListener('change', (e) => localStorage.setItem('stServer', e.target.value));
 
