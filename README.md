@@ -1,74 +1,159 @@
+<div align="center">
+
+<img src="docs/logo.svg" width="84" alt="MYUBUNTU logo">
+
 # MYUBUNTU
 
-A good-looking, real-time dashboard for a self-hosted Ubuntu Docker server — built for **UBUNTUSV2026**.
-Single container, zero npm dependencies (plain Node.js), reads metrics straight from the host's `/proc` and `/sys`.
+**A beautiful, real-time control panel for a self-hosted Ubuntu Docker server.**
+Network traffic · CPU · RAM · disks · power draw · Portainer stacks · speed tests — in one container.
 
-## Features
+![Docker](https://img.shields.io/badge/docker-ready-2496ED?logo=docker&logoColor=white)
+![Node](https://img.shields.io/badge/node-22-339933?logo=node.js&logoColor=white)
+![Dependencies](https://img.shields.io/badge/npm%20deps-0-success)
+![Portainer](https://img.shields.io/badge/Portainer-API-13BEF9?logo=portainer&logoColor=white)
+![Arch](https://img.shields.io/badge/arch-amd64%20%7C%20arm64-lightgrey)
+![License](https://img.shields.io/badge/license-MIT-blue)
 
-- **Network traffic** — download / upload per day, peak speed (Gb/s) per day, live 1 s chart (last 5 min)
-  and history: 24 h, 5 / 10 / 30 / 60 / 120 days, year (monthly). Stored on a volume, survives restarts.
-- **CPU** — total and per-core usage, load, uptime, temperature.
-- **RAM** — used / available / cache, swap.
-- **Power** — instantaneous watts from Intel RAPL (`psys` platform power if present, otherwise CPU package + DRAM),
-  5-min average/max, kWh/day estimate, battery & AC state, fan RPM (MacBook `applesmc`).
-- **Disks** — usage per filesystem (incl. NAS mounts) and live read/write throughput per disk.
-- **Stacks & containers (Portainer API)** — every stack with its containers; start / stop / restart / **recreate**
-  (optionally pulling the image), logs, per-container CPU/RAM; start/stop whole stacks;
-  **edit the stack's compose file + env vars and redeploy** (Git stacks: redeploy from repo).
-- **Speed tests**
-  - Internet, automatic closest server (official Ookla Speedtest CLI, live gauge)
-  - Pick a specific server in Portugal
-  - **LAN**: from the device you're browsing on to the server (in-browser, multi-stream)
-  - History of results
+<img src="docs/dashboard.png" alt="MYUBUNTU dashboard" width="100%">
 
-## Deploy
+</div>
 
-### Option A — Portainer (recommended)
+---
 
-1. Portainer → **Stacks → Add stack → Repository**
-2. Repository URL: `https://github.com/NunesDanielPT/MYUBUNTU`, compose path: `docker-compose.yml`
-3. Environment variables: at least `PORTAINER_TOKEN` (and ideally `DASH_USER` / `DASH_PASSWORD`).
-4. Deploy, then open `http://192.168.0.221:8088`.
+## ✨ Features
 
-### Option A2 — Portainer Web editor
+| | |
+|---|---|
+| 🌐 **Network traffic** | Download / upload per day, **daily peak speed**, live 1-second chart, history for **24 h · 5 · 10 · 30 · 60 · 120 days · year** with totals and averages. |
+| 🧠 **CPU** | Total and per-core load, load average, uptime, package temperature. |
+| 🧮 **RAM** | Used / available / cache, swap. |
+| ⚡ **Power** | Live watts from Intel RAPL (`psys` platform power when available), 5-min avg/max, kWh per day, battery / AC state and fan RPM (MacBook `applesmc`). |
+| 📈 **History view** | Every system card has a **⤢ Histórico** button that expands it full-screen — average + peak lines, min/max with timestamps, busiest period, kWh bars per day/month — then **⤡ Minimizar** back. |
+| 💽 **Disks** | Usage per filesystem (including NAS/CIFS/NFS mounts) and live read/write throughput per disk. |
+| 🐳 **Stacks & containers** | All Portainer stacks (and plain compose projects) as cards. Start / stop / restart / **recreate** (optional image pull), logs, per-container CPU / RAM, start/stop whole stacks. |
+| 📝 **Stack editor** | Edit the compose file and env vars and **redeploy** right from the dashboard. Git-based stacks redeploy from their repository. |
+| 🚀 **Speed tests** | Internet (auto server), **a chosen server in Portugal**, and **LAN** (your device ⇄ server, in-browser) — with a live gauge and result history. |
 
-The image is built by GitHub Actions and published to `ghcr.io/nunesdanielpt/myubuntu:latest`.
-Paste [`docker-compose.portainer.yml`](docker-compose.portainer.yml) into **Stacks → Add stack → Web editor**,
-add `PORTAINER_TOKEN`, `DASH_USER`, `DASH_PASSWORD` under *Environment variables*, and deploy.
-To update later: open the stack → **Update the stack** with *Re-pull image* enabled.
+<table>
+<tr>
+<td width="50%"><img src="docs/history-cpu.png" alt="CPU history"><p align="center"><sub>CPU history — 24 h, average and peaks</sub></p></td>
+<td width="50%"><img src="docs/history-energy.png" alt="Energy history"><p align="center"><sub>Energy consumption per day</sub></p></td>
+</tr>
+<tr>
+<td colspan="2"><img src="docs/stacks.png" alt="Stack drawer"><p align="center"><sub>Stack drawer — containers, actions, logs and compose editor</sub></p></td>
+</tr>
+</table>
 
-### Option B — CLI on the server
+---
+
+## 🚀 Quick start
+
+### Option A — Portainer **Web editor** (easiest)
+
+The image is built automatically by GitHub Actions and published to
+`ghcr.io/nunesdanielpt/myubuntu:latest` (amd64 + arm64).
+
+1. **Portainer → Stacks → Add stack → Web editor**
+2. Paste [`docker-compose.portainer.yml`](docker-compose.portainer.yml)
+3. Under **Environment variables** add `PORTAINER_TOKEN`, `DASH_USER`, `DASH_PASSWORD`
+4. **Deploy the stack** → open **http://192.168.0.221:8088**
+
+> **Updating:** open the stack → *Update the stack* → enable **Re-pull image**.
+
+### Option B — Portainer **Repository**
+
+**Stacks → Add stack → Repository**, URL `https://github.com/NunesDanielPT/MYUBUNTU`, compose path `docker-compose.yml`
+(this one builds the image locally on the server).
+
+### Option C — CLI on the server
 
 ```bash
 git clone https://github.com/NunesDanielPT/MYUBUNTU.git && cd MYUBUNTU
-cp .env.example .env && nano .env      # put your Portainer token here
+cp .env.example .env && nano .env        # put your Portainer token here
 docker compose up -d --build
 ```
 
-The stack joins the external network `networksv2026` (create it once with `docker network create networksv2026` if it doesn't exist).
+> The stack joins the external Docker network **`networksv2026`**.
+> Create it once with `docker network create networksv2026` if it doesn't exist yet.
 
-## Configuration
+---
 
-| Variable | Default | Notes |
+## ⚙️ Configuration
+
+| Variable | Default | Description |
 |---|---|---|
-| `PORTAINER_TOKEN` | — | Portainer → My account → Access tokens |
-| `PORTAINER_URL` | auto | Tries `https://portainer:9443`, `http://portainer:9000`, then `HOST_IP`. Self-signed certs are accepted. |
-| `PORTAINER_ENDPOINT_ID` | auto | First local Docker environment |
-| `HOST_NAME` / `HOST_IP` | `UBUNTUSV2026` / `192.168.0.221` | Shown in the header, used for port links |
-| `DASH_PORT` | `8088` | Host port |
-| `DASH_USER` / `DASH_PASSWORD` | empty | Enables HTTP basic auth. **Set these** — the dashboard can stop/recreate containers. |
-| `NET_IFACES` | auto | e.g. `enp0s25,wlp3s0`. Default counts all physical interfaces (ignores lo, docker, veth, br-, wg, tailscale…) |
+| `PORTAINER_TOKEN` | — | **Required** for stacks. Portainer → *My account* → *Access tokens*. |
+| `PORTAINER_URL` | auto | Tries `https://portainer:9443`, `http://portainer:9000`, then `HOST_IP`. Self-signed certificates are accepted. |
+| `PORTAINER_ENDPOINT_ID` | auto | First local Docker environment. |
+| `HOST_NAME` | `UBUNTUSV2026` | Shown in the header. |
+| `HOST_IP` | `192.168.0.221` | Shown in the header, used for container port links. |
+| `DASH_USER` / `DASH_PASSWORD` | empty | Enables HTTP basic auth. **Strongly recommended.** |
+| `NET_IFACES` | auto | Comma-separated interfaces to count, e.g. `enp0s25,wlp3s0`. By default all physical NICs are counted (lo, docker, veth, br-, wg, tailscale… are ignored). |
+| `TZ` | `Europe/Lisbon` | Used for day boundaries in the history. |
 
-## How it works
+---
 
-- Host metrics: `/proc` → `/host/proc`, `/sys` → `/host/sys`, `/` → `/hostfs` (all read-only).
-  Network counters come from `/host/proc/1/net/dev` (the host's network namespace), so `network_mode: host` is not needed.
-- Traffic is sampled every second; per-day totals and peaks are saved to `/data/netstats.json` every 30 s.
-- Power uses Intel RAPL energy counters (`/sys/class/powercap`). RAPL measures the CPU/SoC, not the wall socket —
-  the `psys` domain (Skylake+) is the closest to whole-platform power.
-- Internet speed tests use the [Ookla Speedtest CLI](https://www.speedtest.net/apps/cli); running them implies accepting Ookla's license and GDPR terms.
+## 🧩 How it works
 
-## Security
+```mermaid
+flowchart LR
+  subgraph Host ["Ubuntu host · UBUNTUSV2026"]
+    P["/proc"] --> M
+    S["/sys · RAPL · hwmon"] --> M
+    R["/ rootfs"] --> M
+    PT["Portainer API"]
+    O["Ookla CLI"]
+  end
+  M["MYUBUNTU<br/>Node.js · 1 s sampler"] -->|SSE live stream| B["Browser dashboard"]
+  M <--> PT
+  M --> O
+  M --> D[("/data volume<br/>netstats · sysstats · speedtests")]
+  B <-->|LAN speed test| M
+```
 
-The Portainer token gives full control over Docker. Keep it in `.env` / Portainer env vars (never commit it),
-enable `DASH_USER`/`DASH_PASSWORD`, and only expose the dashboard on your LAN / VPN.
+- **Metrics** come from the host's `/proc`, `/sys` and `/` mounted read-only. Network counters are read from
+  `/host/proc/1/net/dev` (the host network namespace), so `network_mode: host` is **not** needed.
+- **Sampling** runs every second. Network totals/peaks are kept per hour (72 h) and per day (800 days);
+  CPU / RAM / watts / temperature are kept per minute (24 h), per hour (120 days) and per day (800 days).
+  Everything is flushed to the `/data` volume every 30 s.
+- **Power** uses Intel RAPL energy counters. RAPL measures the CPU/SoC, not the wall socket — the `psys`
+  domain (Skylake and newer) is the closest to whole-platform power.
+- **Live updates** are pushed with Server-Sent Events — no polling, no websockets library.
+- **Zero npm dependencies**: plain Node.js HTTP server + hand-made canvas/SVG charts.
+
+### API
+
+| Method | Path | |
+|---|---|---|
+| `GET` | `/api/stream` | SSE: `hello`, `metrics` (1 s), `speedtest` |
+| `GET` | `/api/net/history?range=today\|5\|10\|30\|60\|120\|year` | Network history |
+| `GET` | `/api/sys/history?range=…` | CPU / RAM / watts / temp history |
+| `GET` | `/api/docker/overview` | Stacks with containers |
+| `POST` | `/api/docker/containers/:id/{start,stop,restart,recreate}` | Container actions |
+| `GET` | `/api/docker/containers/:id/{logs,stats}` | Logs / stats |
+| `GET` `PUT` | `/api/docker/stacks/:id/file` · `/api/docker/stacks/:id` | Read / redeploy a stack |
+| `POST` | `/api/docker/stacks/:id/{start,stop}` | Stack power |
+| `POST` | `/api/speedtest/run` | Internet speed test (`{ serverId? }`) |
+
+---
+
+## 🛠 Troubleshooting
+
+| Symptom | Fix |
+|---|---|
+| Header shows *"rede: só container"* | The container can't read the host's network namespace — add `network_mode: host` (and remove `ports`/`networks`). |
+| Energy card says *"sensor indisponível"* | No readable RAPL counters. Check `ls /sys/class/powercap` on the host; some kernels need the `intel_rapl_common` module. |
+| Stacks: *"Portainer inacessível"* | Set `PORTAINER_URL` explicitly (e.g. `https://192.168.0.221:9443`). |
+| *Recreate* fails | Needs a recent Portainer 2.x. Use *Editor → Redeploy* with *pull* instead. |
+| Speed test server list empty | The Ookla CLI needs outbound internet; check DNS / firewall on the server. |
+
+---
+
+## 🔒 Security
+
+The Portainer token gives **full control over Docker**. Keep it in `.env` or the Portainer stack env vars — never commit it.
+Enable `DASH_USER` / `DASH_PASSWORD` and expose the dashboard only on your LAN or VPN.
+
+Internet speed tests use the [Ookla Speedtest CLI](https://www.speedtest.net/apps/cli); running them implies accepting Ookla's license and privacy terms.
+
+<div align="center"><sub>Made for UBUNTUSV2026 · MIT License</sub></div>

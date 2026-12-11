@@ -73,7 +73,7 @@
 
   // ---------------- state ----------------
   const RING = 300;
-  const state = { info: null, live: [], power: [], cpu: [], mem: [], disk: {}, range: localStorage.getItem('range') || '30', hist: null };
+  const state = { info: null, live: [], power: [], cpu: [], mem: [], temp: [], memTotal: 0, disk: {}, range: localStorage.getItem('range') || '30', hist: null };
 
   // charts
   const netBars = new BarChart($('#net-chart'), {
@@ -148,6 +148,8 @@
       m.cpu.cores.forEach((v, i) => { const c = cores.children[i]; c.firstChild.style.height = `${v}%`; c.lastChild.textContent = `${v.toFixed(0)}`; });
       sparkCpu.set({ series: [{ data: state.cpu, color: C.cpu }], max: 100, axes: false, capacity: RING, fillA: 0.25, lineWidth: 1.5 });
     }
+    if (m.sensors && m.sensors.cpuTemp != null) push(state.temp, m.sensors.cpuTemp);
+    if (m.mem) state.memTotal = m.mem.total;
     $('#cpu-temp').innerHTML = m.sensors && m.sensors.cpuTemp != null ? tempHtml(m.sensors.cpuTemp) : '—';
 
     // RAM
@@ -301,6 +303,7 @@
       state.power = (d.power || []).slice(-RING);
       state.cpu = (d.cpu || []).slice(-RING);
       state.mem = (d.mem || []).slice(-RING);
+      state.temp = (d.temp || []).slice(-RING);
       renderInfo();
       $('#net-ifaces').textContent = d.info.netIfaces && d.info.netIfaces.length ? `interfaces: ${d.info.netIfaces.join(', ')}` : '';
     });
@@ -370,7 +373,7 @@
   }
   $('#dr-close').addEventListener('click', closeDrawer);
   $('#drawer-ov').addEventListener('click', closeDrawer);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!$('#logs').classList.contains('hidden')) closeLogs(); else closeDrawer(); } });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!$('#logs').classList.contains('hidden')) closeLogs(); else if ($('#xp').classList.contains('on')) closeXp(); else closeDrawer(); } });
 
   function switchTab(t) {
     $$('.dr-tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
@@ -739,6 +742,176 @@
       }, 250);
     });
   }
+
+  // ---------------- expanded history (CPU / RAM / power) ----------------
+  const TEMP_C = '#e24d8b';
+  const pctFmt = (v) => `${v.toFixed(1)}%`;
+  const XP = {
+    cpu: {
+      title: 'CPU',
+      metrics: [
+        { id: 'cpu', label: 'Utilização', color: C.cpu, max: 100, fmt: pctFmt, axis: (v) => `${v.toFixed(0)}%`, live: () => state.cpu },
+        { id: 'temp', label: 'Temperatura', color: TEMP_C, fmt: (v) => `${v.toFixed(1)} °C`, axis: (v) => `${v.toFixed(0)} °C`, live: () => state.temp, minMax: 50 },
+      ],
+    },
+    mem: {
+      title: 'Memória RAM',
+      metrics: [
+        { id: 'mem', label: 'Utilização', color: C.mem, max: 100, fmt: (v) => `${v.toFixed(1)}%${state.memTotal ? ` · ${fmtBin((v / 100) * state.memTotal)}` : ''}`, axis: (v) => `${v.toFixed(0)}%`, live: () => state.mem },
+      ],
+    },
+    power: {
+      title: 'Energia',
+      metrics: [
+        { id: 'watts', label: 'Potência (W)', color: C.pw, fmt: (v) => `${v.toFixed(1)} W`, axis: (v) => `${v.toFixed(v < 10 ? 1 : 0)} W`, live: () => state.power.map(p => p.w), minMax: 5 },
+        { id: 'wh', label: 'Consumo (kWh)', color: C.pw, bars: true, fmt: (v) => fmtKwh(v), axis: (v) => fmtKwh(v), noLive: true },
+      ],
+    },
+  };
+  function fmtKwh(wh) { if (!(wh > 0)) return '0 Wh'; return wh >= 1000 ? `${(wh / 1000).toFixed(2)} kWh` : `${wh.toFixed(wh < 10 ? 2 : 0)} Wh`; }
+
+  const xp = { key: null, metric: 0, range: localStorage.getItem('xpRange') || 'today', data: null, live: null };
+  const xpLine = new LineChart($('#xp-line'), { tooltip: (i) => xpTip(i) });
+  const xpBars = new BarChart($('#xp-bars'), { tooltip: (i) => xpTip(i) });
+
+  function curMetric() { return XP[xp.key].metrics[xp.metric]; }
+
+  function xpTip(i) {
+    const mt = curMetric();
+    if (xp.range === 'live' && !mt.bars) {
+      const arr = xp.live || [];
+      const ago = arr.length - 1 - i;
+      return `<div class="t">há ${ago}s</div><b>${arr[i] != null ? mt.fmt(arr[i]) : '—'}</b>`;
+    }
+    const p = xp.data.points[i];
+    if (mt.bars) {
+      return `<div class="t">${esc(p.title)}</div>
+        <div class="r"><span><i style="background:${mt.color}"></i>Consumo</span><b>${fmtKwh(p.wh || 0)}</b></div>
+        ${p.watts ? `<div class="r"><span>Média / pico</span><b>${p.watts.avg.toFixed(1)} / ${p.watts.max.toFixed(1)} W</b></div>` : ''}`;
+    }
+    const v = p[mt.id];
+    if (!v) return `<div class="t">${esc(p.title)}</div><span class="muted">sem dados</span>`;
+    return `<div class="t">${esc(p.title)}</div>
+      <div class="r"><span><i style="background:${mt.color}"></i>Média</span><b>${mt.fmt(v.avg)}</b></div>
+      <div class="r"><span><i class="dash" style="color:${mt.color}"></i>Pico</span><b>${mt.fmt(v.max)}</b></div>
+      <div class="r"><span>Mínimo</span><b>${mt.fmt(v.min)}</b></div>
+      ${mt.id === 'watts' && p.wh ? `<div class="r"><span>Consumo</span><b>${fmtKwh(p.wh)}</b></div>` : ''}`;
+  }
+
+  function openXp(key) {
+    xp.key = key;
+    xp.metric = 0;
+    $('#xp-title').textContent = XP[key].title;
+    $('#xp-metric').innerHTML = XP[key].metrics.map((m, i) => `<button data-m="${i}" class="${i === 0 ? 'on' : ''}">${esc(m.label)}</button>`).join('');
+    $('#xp-metric').classList.toggle('hidden', XP[key].metrics.length < 2);
+    $('#xp').classList.add('on');
+    document.body.style.overflow = 'hidden';
+    renderXpHead();
+    loadXp();
+  }
+  function closeXp() {
+    xp.key = null;
+    $('#xp').classList.remove('on');
+    document.body.style.overflow = '';
+    Tip.hide();
+  }
+  function renderXpHead() {
+    const mt = curMetric();
+    $('#xp-dot').style.background = mt.color;
+    $$('#xp-metric button').forEach(b => b.classList.toggle('on', Number(b.dataset.m) === xp.metric));
+    if (mt.noLive && xp.range === 'live') xp.range = 'today';
+    $$('#xp-range button').forEach(b => { b.classList.toggle('on', b.dataset.r === xp.range); b.classList.toggle('hidden', !!mt.noLive && b.dataset.r === 'live'); });
+    $('#xp-legend').innerHTML = mt.bars
+      ? `<span><i style="background:${mt.color}"></i>Consumo por período</span>`
+      : xp.range === 'live'
+        ? `<span><i style="background:${mt.color}"></i>${esc(mt.label)} · último 5 min, 1 s</span>`
+        : `<span><i style="background:${mt.color}"></i>Média</span><span style="color:${mt.color}"><i class="dash"></i><span class="muted">Pico</span></span>`;
+  }
+  $('#xp-metric').addEventListener('click', (e) => { if (e.target.dataset.m == null) return; xp.metric = Number(e.target.dataset.m); renderXpHead(); loadXp(); });
+  $('#xp-range').addEventListener('click', (e) => { const r = e.target.dataset.r; if (!r) return; xp.range = r; localStorage.setItem('xpRange', r); renderXpHead(); loadXp(); });
+  $('#xp-min').addEventListener('click', closeXp);
+  $('#xp').addEventListener('click', (e) => { if (e.target.id === 'xp') closeXp(); });
+  document.addEventListener('click', (e) => { const b = e.target.closest('.xp-btn'); if (b) openXp(b.dataset.xp); });
+
+  async function loadXp() {
+    if (!xp.key) return;
+    const mt = curMetric();
+    Tip.hide();
+    if (xp.range === 'live' && !mt.bars) { drawXpLive(); return; }
+    try {
+      xp.data = await api(`/api/sys/history?range=${xp.range}`);
+      drawXp();
+    } catch (e) { toast('Histórico: ' + e.message, 'err'); }
+  }
+
+  function tile(k, v, sub) { return `<div><span>${k}</span><b>${v}</b>${sub ? `<small>${esc(sub)}</small>` : ''}</div>`; }
+
+  function drawXpLive() {
+    const mt = curMetric();
+    const arr = mt.live().slice(-RING);
+    xp.live = arr;
+    $('#xp-bars').classList.add('hidden');
+    $('#xp-line').classList.remove('hidden');
+    $('#xp-empty').classList.toggle('hidden', arr.length > 0);
+    xpLine.set({ series: [{ data: arr, color: mt.color }], max: mt.max, minMax: mt.minMax, fmtY: mt.axis, capacity: RING,
+      xLabels: arr.map((_, i) => `-${arr.length - 1 - i}s`) });
+    if (!arr.length) { $('#xp-sum').innerHTML = ''; return; }
+    const avg = arr.reduce((a, b) => a + b, 0) / arr.length;
+    $('#xp-sum').innerHTML = tile('Agora', mt.fmt(arr[arr.length - 1])) + tile('Média 5 min', mt.fmt(avg)) + tile('Pico 5 min', mt.fmt(Math.max(...arr))) + tile('Mínimo 5 min', mt.fmt(Math.min(...arr)));
+  }
+
+  function drawXp() {
+    const mt = curMetric();
+    const pts = xp.data.points;
+    const unitLbl = { '5min': '5 min', hour: 'hora', day: 'dia', month: 'mês' }[xp.data.unit];
+    if (mt.bars) {
+      $('#xp-line').classList.add('hidden');
+      $('#xp-bars').classList.remove('hidden');
+      const vals = pts.map(p => p.wh || 0);
+      const total = vals.reduce((a, b) => a + b, 0);
+      $('#xp-empty').classList.toggle('hidden', total > 0);
+      xpBars.set({ labels: pts.map(p => p.label), series: [{ data: vals, color: mt.color }], fmtY: mt.axis, minMax: 1 });
+      const withData = pts.filter(p => p.wh > 0);
+      const top = withData.reduce((a, p) => (!a || p.wh > a.wh ? p : a), null);
+      const w = pts.map(p => p.watts).filter(Boolean);
+      const avgW = w.length ? w.reduce((a, b) => a + b.avg, 0) / w.length : null;
+      $('#xp-sum').innerHTML = tile('Consumo total', fmtKwh(total))
+        + tile(`Média por ${unitLbl}`, fmtKwh(withData.length ? total / withData.length : 0))
+        + tile(`Maior consumo`, top ? fmtKwh(top.wh) : '—', top ? top.title : '')
+        + tile('Potência média', avgW != null ? `${avgW.toFixed(1)} W` : '—')
+        + tile('Projeção anual', avgW != null ? `${((avgW * 24 * 365) / 1000).toFixed(0)} kWh` : '—', 'à potência média');
+      return;
+    }
+    $('#xp-bars').classList.add('hidden');
+    $('#xp-line').classList.remove('hidden');
+    const avg = pts.map(p => (p[mt.id] ? p[mt.id].avg : null));
+    const mx = pts.map(p => (p[mt.id] ? p[mt.id].max : null));
+    const has = pts.filter(p => p[mt.id]);
+    $('#xp-empty').classList.toggle('hidden', has.length > 0);
+    xpLine.set({
+      series: [{ data: avg, color: mt.color }, { data: mx, color: Charts.hexA(mt.color, 0.85), fill: false, dash: [5, 4], width: 1.5, noDot: false }],
+      max: mt.max, minMax: mt.minMax, fmtY: mt.axis, xLabels: pts.map(p => p.label), fillA: 0.28,
+    });
+    if (!has.length) { $('#xp-sum').innerHTML = ''; return; }
+    const peak = has.reduce((a, p) => (!a || p[mt.id].max > a[mt.id].max ? p : a), null);
+    const low = has.reduce((a, p) => (!a || p[mt.id].min < a[mt.id].min ? p : a), null);
+    const mean = has.reduce((a, p) => a + p[mt.id].avg, 0) / has.length;
+    const busiest = has.reduce((a, p) => (!a || p[mt.id].avg > a[mt.id].avg ? p : a), null);
+    let html = tile('Média', mt.fmt(mean))
+      + tile('Pico máximo', mt.fmt(peak[mt.id].max), peak.title)
+      + tile('Mínimo', mt.fmt(low[mt.id].min), low.title)
+      + tile(`${unitLbl[0].toUpperCase() + unitLbl.slice(1)} mais carregado`, mt.fmt(busiest[mt.id].avg), busiest.title);
+    if (mt.id === 'cpu') {
+      const t = pts.map(p => p.temp).filter(Boolean);
+      if (t.length) html += tile('Temperatura máx.', `${Math.max(...t.map(x => x.max)).toFixed(0)} °C`);
+    }
+    if (mt.id === 'watts') html += tile('Consumo no período', fmtKwh(pts.reduce((a, p) => a + (p.wh || 0), 0)));
+    $('#xp-sum').innerHTML = html;
+  }
+
+  // keep the live view moving / refresh history while open
+  setInterval(() => { if (xp.key && xp.range === 'live' && !curMetric().bars) drawXpLive(); }, 1000);
+  setInterval(() => { if (xp.key && xp.range !== 'live') loadXp(); }, 30000);
 
   // ---------------- boot ----------------
   setRange(state.range);

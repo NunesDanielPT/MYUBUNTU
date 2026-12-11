@@ -103,7 +103,7 @@
       const d = this.data;
       if (!d || !d.labels.length) return;
       const n = d.labels.length;
-      const max = niceMax(Math.max(1, ...d.series.flatMap(s => s.data)));
+      const max = niceMax(Math.max(d.minMax || 1, ...d.series.flatMap(s => s.data).filter(v => v != null)));
       const padL = 62;
       const { top, bottom } = this.axes(ctx, w, h, max, d.fmtY, padL);
       const plotW = w - padL - 4;
@@ -150,7 +150,7 @@
       const d = this.data;
       if (!d || !d.series.length || !d.series[0].data.length) return;
       const n = d.series[0].data.length;
-      const max = d.max || niceMax(Math.max(1, ...d.series.flatMap(s => s.data)));
+      const max = d.max || niceMax(Math.max(d.minMax || 1, ...d.series.flatMap(s => s.data).filter(v => v != null)));
       const axes = d.axes !== false;
       const padL = axes ? 62 : 0;
       let top = 4, bottom = h - 1;
@@ -163,41 +163,46 @@
       this.layout = { x0: padL + (offset / span) * plotW, x1: padL + plotW, n, indexAt: (x) => Math.max(0, Math.min(n - 1, Math.round(((x - padL) / plotW) * span - offset))) };
 
       for (const s of d.series) {
-        ctx.beginPath();
+        // split into contiguous segments (null = no data)
+        const segs = [];
+        let cur = null;
         for (let i = 0; i < n; i++) {
-          const x = X(i), y = Y(s.data[i] || 0);
-          if (i === 0) ctx.moveTo(x, y);
-          else {
-            const px = X(i - 1), py = Y(s.data[i - 1] || 0);
-            const mx = (px + x) / 2;
-            ctx.bezierCurveTo(mx, py, mx, y, x, y);
-          }
+          const v = s.data[i];
+          if (v == null) { cur = null; continue; }
+          if (!cur) { cur = []; segs.push(cur); }
+          cur.push(i);
         }
-        if (s.fill !== false) {
-          ctx.save();
-          ctx.lineTo(X(n - 1), bottom); ctx.lineTo(X(0), bottom); ctx.closePath();
-          const g = ctx.createLinearGradient(0, top, 0, bottom);
-          g.addColorStop(0, hexA(s.color, d.fillA || 0.32));
-          g.addColorStop(1, hexA(s.color, 0));
-          ctx.fillStyle = g; ctx.fill();
-          ctx.restore();
-          // re-trace stroke
-          ctx.beginPath();
-          for (let i = 0; i < n; i++) {
-            const x = X(i), y = Y(s.data[i] || 0);
-            if (i === 0) ctx.moveTo(x, y);
-            else { const px = X(i - 1), py = Y(s.data[i - 1] || 0); const mx = (px + x) / 2; ctx.bezierCurveTo(mx, py, mx, y, x, y); }
+        const trace = (seg) => {
+          seg.forEach((i, j) => {
+            const x = X(i), y = Y(s.data[i]);
+            if (j === 0) ctx.moveTo(x, y);
+            else { const pi = seg[j - 1]; const px = X(pi), py = Y(s.data[pi]); const mx = (px + x) / 2; ctx.bezierCurveTo(mx, py, mx, y, x, y); }
+          });
+        };
+        for (const seg of segs) {
+          if (s.fill !== false) {
+            ctx.beginPath(); trace(seg);
+            ctx.lineTo(X(seg[seg.length - 1]), bottom); ctx.lineTo(X(seg[0]), bottom); ctx.closePath();
+            const g = ctx.createLinearGradient(0, top, 0, bottom);
+            g.addColorStop(0, hexA(s.color, d.fillA || 0.32));
+            g.addColorStop(1, hexA(s.color, 0));
+            ctx.fillStyle = g; ctx.fill();
           }
+          ctx.beginPath(); trace(seg);
+          if (seg.length === 1) ctx.arc(X(seg[0]), Y(s.data[seg[0]]), 1.5, 0, Math.PI * 2);
+          ctx.setLineDash(s.dash || []);
+          ctx.strokeStyle = s.color; ctx.lineWidth = s.width || d.lineWidth || 2; ctx.lineJoin = 'round';
+          ctx.stroke();
+          ctx.setLineDash([]);
         }
-        ctx.strokeStyle = s.color; ctx.lineWidth = d.lineWidth || 2; ctx.lineJoin = 'round';
-        ctx.stroke();
       }
       if (this.hover >= 0 && this.hover < n) {
         const x = X(this.hover);
         ctx.strokeStyle = 'rgba(255,255,255,0.25)'; ctx.lineWidth = 1;
         ctx.beginPath(); ctx.moveTo(x + 0.5, top); ctx.lineTo(x + 0.5, bottom); ctx.stroke();
         for (const s of d.series) {
-          ctx.beginPath(); ctx.arc(x, Y(s.data[this.hover] || 0), 4.5, 0, Math.PI * 2);
+          if (s.data[this.hover] == null || s.noDot) continue;
+          ctx.beginPath(); ctx.arc(x, Y(s.data[this.hover]), 4.5, 0, Math.PI * 2);
           ctx.fillStyle = s.color; ctx.fill();
           ctx.lineWidth = 2; ctx.strokeStyle = '#0e131d'; ctx.stroke();
         }

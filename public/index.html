@@ -73,7 +73,7 @@
     <!-- System -->
     <section class="sys">
       <div class="card gauge-card">
-        <div class="card-head"><h2>CPU</h2><span class="muted" id="cpu-model"></span></div>
+        <div class="card-head"><h2>CPU</h2><div class="head-actions"><span class="muted" id="cpu-model"></span><button class="btn xp-btn" data-xp="cpu" title="Ver histórico">⤢ Histórico</button></div></div>
         <div class="gauge-row">
           <div class="ring" id="ring-cpu"></div>
           <div class="gauge-side">
@@ -87,7 +87,7 @@
       </div>
 
       <div class="card gauge-card">
-        <div class="card-head"><h2>Memória RAM</h2><span class="muted" id="mem-total"></span></div>
+        <div class="card-head"><h2>Memória RAM</h2><div class="head-actions"><span class="muted" id="mem-total"></span><button class="btn xp-btn" data-xp="mem" title="Ver histórico">⤢ Histórico</button></div></div>
         <div class="gauge-row">
           <div class="ring" id="ring-mem"></div>
           <div class="gauge-side">
@@ -101,7 +101,7 @@
       </div>
 
       <div class="card gauge-card power">
-        <div class="card-head"><h2>Energia</h2><span class="muted" id="pw-src"></span></div>
+        <div class="card-head"><h2>Energia</h2><div class="head-actions"><span class="muted" id="pw-src"></span><button class="btn xp-btn" data-xp="power" title="Ver histórico">⤢ Histórico</button></div></div>
         <div class="watts"><b id="pw-now">—</b><span>W</span></div>
         <div class="pw-stats">
           <div class="stat"><span>Média 5 min</span><b id="pw-avg">—</b></div>
@@ -212,6 +212,30 @@
       </div>
     </div>
   </aside>
+
+  <!-- Expanded history view -->
+  <div class="xp" id="xp">
+    <div class="xp-box">
+      <div class="xp-head">
+        <div class="xp-title"><span class="xp-dot" id="xp-dot"></span><div><div class="muted small">histórico</div><h2 id="xp-title">—</h2></div></div>
+        <div class="tabs" id="xp-metric"></div>
+        <div class="tabs" id="xp-range">
+          <button data-r="live">Ao vivo</button>
+          <button data-r="today" class="on">24h</button>
+          <button data-r="5">5d</button>
+          <button data-r="10">10d</button>
+          <button data-r="30">30d</button>
+          <button data-r="60">60d</button>
+          <button data-r="120">120d</button>
+          <button data-r="year">Ano</button>
+        </div>
+        <button class="btn" id="xp-min" title="Minimizar (Esc)">⤡ Minimizar</button>
+      </div>
+      <div class="legend" id="xp-legend"></div>
+      <div class="chart-wrap xp-chart"><canvas id="xp-line"></canvas><canvas id="xp-bars" class="hidden"></canvas><div class="xp-empty hidden" id="xp-empty">Ainda sem dados neste período — o histórico começa a ser gravado quando o MYUBUNTU arranca.</div></div>
+      <div class="net-sum xp-sum" id="xp-sum"></div>
+    </div>
+  </div>
 
   <!-- Logs modal -->
   <div class="modal hidden" id="logs">

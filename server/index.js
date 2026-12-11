@@ -6,6 +6,7 @@ const crypto = require('crypto');
 
 const metrics = require('./metrics');
 const net = require('./netstore');
+const sys = require('./sysstore');
 const portainer = require('./portainer');
 const speedtest = require('./speedtest');
 const { ensureDataDir } = require('./util');
@@ -23,6 +24,7 @@ let snapshot = {};
 const powerRing = [];
 const cpuRing = [];
 const memRing = [];
+const tempRing = [];
 const clients = new Set();
 
 function broadcast(event, data) {
@@ -39,8 +41,10 @@ async function tick() {
     net.addSample(netc);
     if (info) info.netIfaces = Object.keys(netc.ifaces);
     if (power.watts != null) { powerRing.push({ t: Date.now(), w: power.watts }); while (powerRing.length > 300) powerRing.shift(); }
+    sys.add({ cpu: cpu ? cpu.total : null, mem: mem && mem.total ? (mem.used / mem.total) * 100 : null, watts: power.watts, temp: sensors.cpuTemp });
     if (cpu) { cpuRing.push(cpu.total); while (cpuRing.length > 300) cpuRing.shift(); }
     if (mem && mem.total) { memRing.push((mem.used / mem.total) * 100); while (memRing.length > 300) memRing.shift(); }
+    if (sensors.cpuTemp != null) { tempRing.push(sensors.cpuTemp); while (tempRing.length > 300) tempRing.shift(); }
     snapshot = { t: Date.now(), cpu, mem, disks, fs: fsys, power, sensors, net: net.today(), speedtestRunning: speedtest.isRunning() };
     if (clients.size) broadcast('metrics', snapshot);
   } catch (e) {
@@ -53,10 +57,10 @@ async function tick() {
   console.log(`[myubuntu] host=${info.hostname} proc=${metrics.PROC} sys=${metrics.SYS} root=${metrics.ROOT} net=${info.netScope}`);
   await tick();
   setInterval(tick, 1000);
-  setInterval(() => net.persist(), 30000);
+  setInterval(() => { net.persist(); sys.persist(); }, 30000);
 })();
 
-function shutdown() { net.persist(); process.exit(0); }
+function shutdown() { net.persist(); sys.persist(); process.exit(0); }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 
@@ -123,7 +127,7 @@ const server = http.createServer(async (req, res) => {
     // ---- live stream (SSE)
     if (p === '/api/stream') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-      res.write(`event: hello\ndata: ${JSON.stringify({ info, live: net.live(), power: powerRing, cpu: cpuRing, mem: memRing })}\n\n`);
+      res.write(`event: hello\ndata: ${JSON.stringify({ info, live: net.live(), power: powerRing, cpu: cpuRing, mem: memRing, temp: tempRing })}\n\n`);
       if (snapshot.t) res.write(`event: metrics\ndata: ${JSON.stringify(snapshot)}\n\n`);
       clients.add(res);
       const ka = setInterval(() => res.write(': ka\n\n'), 20000);
@@ -133,6 +137,7 @@ const server = http.createServer(async (req, res) => {
 
     if (p === '/api/info' && m === 'GET') return send(res, 200, { info, snapshot });
     if (p === '/api/net/history' && m === 'GET') return send(res, 200, net.history(url.searchParams.get('range') || '30'));
+    if (p === '/api/sys/history' && m === 'GET') return send(res, 200, sys.history(url.searchParams.get('range') || 'today'));
     if (p === '/api/disks/refresh' && m === 'POST') return send(res, 200, await metrics.readFilesystems(true));
 
     // ---- LAN speed test (browser <-> server)
