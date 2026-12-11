@@ -1,0 +1,31 @@
+# MYUBUNTU — paste this into Portainer > Stacks > Add stack > Web editor
+# Uses the prebuilt image from GitHub Container Registry (no build needed).
+services:
+  myubuntu:
+    image: ghcr.io/nunesdanielpt/myubuntu:latest
+    container_name: myubuntu
+    restart: unless-stopped
+    ports:
+      - "8088:8080"
+    environment:
+      - TZ=Europe/Lisbon
+      - HOST_NAME=UBUNTUSV2026
+      - HOST_IP=192.168.0.221
+      - PORTAINER_URL=https://192.168.0.221:9443
+      - PORTAINER_TOKEN=${PORTAINER_TOKEN}
+      - DASH_USER=${DASH_USER}
+      - DASH_PASSWORD=${DASH_PASSWORD}
+    volumes:
+      - /proc:/host/proc:ro
+      - /sys:/host/sys:ro
+      - /:/hostfs:ro,rslave
+      - myubuntu_data:/data
+    networks:
+      - networksv2026
+
+networks:
+  networksv2026:
+    external: true
+
+volumes:
+  myubuntu_data:

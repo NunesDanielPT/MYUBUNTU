@@ -30,6 +30,13 @@ Single container, zero npm dependencies (plain Node.js), reads metrics straight 
 3. Environment variables: at least `PORTAINER_TOKEN` (and ideally `DASH_USER` / `DASH_PASSWORD`).
 4. Deploy, then open `http://192.168.0.221:8088`.
 
+### Option A2 — Portainer Web editor
+
+The image is built by GitHub Actions and published to `ghcr.io/nunesdanielpt/myubuntu:latest`.
+Paste [`docker-compose.portainer.yml`](docker-compose.portainer.yml) into **Stacks → Add stack → Web editor**,
+add `PORTAINER_TOKEN`, `DASH_USER`, `DASH_PASSWORD` under *Environment variables*, and deploy.
+To update later: open the stack → **Update the stack** with *Re-pull image* enabled.
+
 ### Option B — CLI on the server
 
 ```bash
