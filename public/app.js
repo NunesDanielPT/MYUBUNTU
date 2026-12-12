@@ -984,7 +984,7 @@
       return;
     }
     $('#nas-title').textContent = `NAS · ${snap.name || snap.hostname || 'NAS'}`;
-    $('#nas-sub').textContent = [snap.model, snap.host, snap.firmware && `fw ${snap.firmware}`].filter(Boolean).join(' · ');
+    $('#nas-sub').textContent = [snap.model, snap.host, snap.snmp && `SNMP ${snap.snmp}`, snap.firmware && `fw ${snap.firmware}`].filter(Boolean).join(' · ');
     const web = $('#nas-web');
     web.classList.toggle('hidden', !snap.webUrl);
     if (snap.webUrl) web.href = snap.webUrl;
@@ -1044,7 +1044,7 @@
       const r = await api('/api/nas/test', { method: 'POST', body: JSON.stringify(c) });
       if (!r.ok) { box.innerHTML = `<span class="no">✕ ${esc(r.error)}</span>`; return; }
       const L = { cpu: 'CPU', ram: 'RAM', dlink: 'MIB D-Link', temperature: 'Temperatura do sistema', volumes: 'Volumes', disks: 'Discos (temperatura)', plug: 'Tomada inteligente' };
-      box.innerHTML = `<span class="ok">✓ Ligado: ${esc(r.name || '')} ${esc((r.descr || '').slice(0, 80))}</span>`
+      box.innerHTML = `<span class="ok">✓ Ligado por SNMP ${esc(r.version || '')}: ${esc(r.name || '')} ${esc((r.descr || '').slice(0, 80))}</span>`
         + Object.entries(r.checks).map(([k, v]) => `<span class="${v ? 'ok' : 'no'}">${v ? '✓' : '✕'} ${L[k] || k}${k === 'plug' && v ? ` (${r.plugWatts} W)` : ''}${k === 'plug' && !v && r.plugError ? ` — ${esc(r.plugError)}` : ''}</span>`).join('');
     } catch (e) { box.innerHTML = `<span class="no">✕ ${esc(e.message)}</span>`; }
   });

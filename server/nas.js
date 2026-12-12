@@ -40,6 +40,8 @@ let prevCpu = null;
 let prevNet = null;
 let ifIndexes = null;
 let listeners = [];
+let polling = false;
+let version = null; // detected: snmp.Version2c or snmp.Version1
 
 // ---------------- OIDs ----------------
 const O = {
@@ -62,10 +64,29 @@ const IF_OUT = '1.3.6.1.2.1.2.2.1.16';
 const DLINK = '1.3.6.1.4.1.171.50.1.10.1.1'; // DNS-340L-MIB nasAgent
 
 // ---------------- SNMP helpers ----------------
-function openSession() {
+function makeSession(c, ver) {
+  const sess = snmp.createSession(c.host, c.community || 'public', { version: ver, port: Number(c.port) || 161, timeout: 2000, retries: 1 });
+  sess.on('error', () => { /* socket errors surface through requests */ });
+  return sess;
+}
+
+// Ask sysName with v2c, then v1. Returns the version that answered (or null).
+async function detectVersion(c) {
+  for (const ver of [snmp.Version2c, snmp.Version1]) {
+    const sess = makeSession(c, ver);
+    const ok = await new Promise((res) => sess.get([O.sysName], (err, vbs) => res(!err && vbs && !snmp.isVarbindError(vbs[0]))));
+    try { sess.close(); } catch (_) { /* ignore */ }
+    if (ok) return ver;
+  }
+  return null;
+}
+
+async function openSession() {
   if (session) try { session.close(); } catch (_) { /* ignore */ }
-  session = snmp.createSession(cfg.host, cfg.community, { version: snmp.Version2c, port: cfg.port, timeout: 2500, retries: 1 });
-  session.on('error', () => { /* socket errors surface through requests */ });
+  session = null;
+  if (!version) version = await detectVersion(cfg);
+  if (!version) throw new Error('sem resposta SNMP (v2c nem v1) — confirma IP, community e se o SNMP está ligado');
+  session = makeSession(cfg, version);
 }
 
 function val(vb) {
@@ -81,10 +102,10 @@ function val(vb) {
   return v;
 }
 
-function get(oids) {
+function rawGet(sess, oids) {
   return new Promise((resolve, reject) => {
-    session.get(oids, (err, vbs) => {
-      if (err && !(err instanceof snmp.RequestFailedError)) return reject(err);
+    sess.get(oids, (err, vbs) => {
+      if (err) return reject(err);
       const out = {};
       (vbs || []).forEach((vb, i) => { out[oids[i]] = val(vb); });
       resolve(out);
@@ -92,15 +113,38 @@ function get(oids) {
   });
 }
 
+async function get(oids, sess = session) {
+  if (!sess) throw new Error('sessão SNMP fechada');
+  try {
+    return await rawGet(sess, oids);
+  } catch (e) {
+    if (!(e instanceof snmp.RequestFailedError)) throw e;
+    const out = {};
+    for (const o of oids) {
+      try { Object.assign(out, await rawGet(sess, [o])); } catch (e2) { if (!(e2 instanceof snmp.RequestFailedError)) throw e2; out[o] = null; }
+    }
+    return out;
+  }
+}
+
 function getMap(map) {
   const keys = Object.keys(map);
   return get(keys.map(k => map[k])).then(r => Object.fromEntries(keys.map(k => [k, r[map[k]]])));
 }
 
-function walk(oid, max = 400) {
+function walk(oid, max = 400, sess = session, ver = version) {
   return new Promise((resolve) => {
     const rows = [];
-    session.subtree(oid, 20, (vbs) => {
+    if (!sess) return resolve(rows);
+    const fn = ver === snmp.Version1 ? 'walk' : 'subtree';
+    if (fn === 'walk') {
+      sess.walk(oid, (vbs) => {
+        for (const vb of vbs) { if (!vb.oid.startsWith(oid + '.')) return true; if (!snmp.isVarbindError(vb)) rows.push({ oid: vb.oid, value: val(vb) }); }
+        return rows.length > max;
+      }, () => resolve(rows));
+      return;
+    }
+    sess.subtree(oid, 20, (vbs) => {
       for (const vb of vbs) if (!snmp.isVarbindError(vb)) rows.push({ oid: vb.oid, value: val(vb) });
       if (rows.length > max) return true;
       return false;
@@ -205,10 +249,11 @@ async function pollStatic() {
 }
 
 async function poll() {
-  if (!cfg.enabled || !cfg.host) return;
+  if (!cfg.enabled || !cfg.host || polling) return;
+  polling = true;
   const t = Date.now();
   try {
-    if (!session) openSession();
+    if (!session) await openSession();
     if (t - lastStatic > 30000) { lastStatic = t; await pollStatic(); }
     const s = await getMap(O);
     if (s.sysUpTime == null && s.sysName == null) throw new Error('sem resposta SNMP (IP, community ou SNMP desligado?)');
@@ -280,6 +325,7 @@ async function poll() {
     snapshot = {
       ok: true, t,
       name: cfg.name, model: cfg.model, bays: cfg.bays, webUrl: cfg.webUrl, host: cfg.host,
+      snmp: version === snmp.Version1 ? 'v1' : 'v2c',
       hostname: staticInfo.hostname || s.sysName, firmware: staticInfo.firmware, descr: s.sysDescr,
       uptime: s.sysUpTime != null ? s.sysUpTime / 100 : null,
       load: [s.load1, s.load5, s.load15].map(x => (x == null ? null : Number(x))),
@@ -289,8 +335,9 @@ async function poll() {
   } catch (e) {
     snapshot = { ok: false, t, name: cfg.name, model: cfg.model, bays: cfg.bays, host: cfg.host, error: e.message };
     try { session.close(); } catch (_) { /* ignore */ }
-    session = null; prevCpu = null; prevNet = null; ifIndexes = null; lastStatic = 0;
+    session = null; version = null; prevCpu = null; prevNet = null; ifIndexes = null; lastStatic = 0;
   }
+  polling = false;
   listeners.forEach(fn => fn(snapshot));
 }
 
@@ -298,31 +345,30 @@ function start() {
   clearInterval(timer);
   snapshot = null;
   if (session) { try { session.close(); } catch (_) { /* ignore */ } session = null; }
-  prevCpu = null; prevNet = null; ifIndexes = null; lastStatic = 0;
+  prevCpu = null; prevNet = null; ifIndexes = null; lastStatic = 0; version = null;
   if (cfg.enabled && cfg.host) { poll(); timer = setInterval(poll, POLL_MS); }
   else listeners.forEach(fn => fn(null));
 }
 
 // One-off probe used by the "Testar ligação" button: reports what the NAS exposes.
 async function test(c) {
-  const s = snmp.createSession(c.host, c.community || 'public', { version: snmp.Version2c, port: Number(c.port) || 161, timeout: 3000, retries: 1 });
-  const g = (oids) => new Promise((res) => s.get(oids, (err, vbs) => res(err && !vbs ? oids.map(() => null) : vbs.map(val))));
-  const sub = (oid) => new Promise((res) => { const rows = []; s.subtree(oid, 20, (vbs) => { vbs.forEach(vb => { if (!snmp.isVarbindError(vb)) rows.push(vb); }); return rows.length > 200; }, () => res(rows)); });
+  c = { ...c, port: Number(c.port) || 161, community: c.community || 'public' };
+  const ver = await detectVersion(c);
+  if (!ver) return { ok: false, error: `Sem resposta SNMP de ${c.host}:${c.port} (tentei v2c e v1). Confirma o IP, a community e se o SNMP está ligado e aplicado na NAS.` };
+  const s = makeSession(c, ver);
   try {
-    const [descr, name] = await g([O.sysDescr, O.sysName]);
-    if (descr == null && name == null) return { ok: false, error: 'Sem resposta SNMP. Confirma o IP, a community e se o SNMP está ligado na NAS.' };
-    const [cpuIdle, memTotal] = await g([O.cpuIdle, O.memTotal]);
-    const dl = await sub(DLINK);
-    const hrp = cpuIdle == null ? await sub(HR_PROC_LOAD) : [];
+    const r = await get([O.sysDescr, O.sysName, O.cpuIdle, O.ssCpuIdle, O.memTotal], s);
+    const dl = await walk(DLINK, 400, s, ver);
+    const hrp = r[O.cpuIdle] == null && r[O.ssCpuIdle] == null ? await walk(HR_PROC_LOAD, 50, s, ver) : [];
     const res = {
-      ok: true, descr, name,
+      ok: true, version: ver === snmp.Version1 ? 'v1' : 'v2c', descr: r[O.sysDescr], name: r[O.sysName],
       checks: {
-        cpu: cpuIdle != null || hrp.length > 0,
-        ram: memTotal != null,
+        cpu: r[O.cpuIdle] != null || r[O.ssCpuIdle] != null || hrp.length > 0,
+        ram: r[O.memTotal] != null,
         dlink: dl.length > 0,
-        temperature: dl.some(vb => vb.oid.startsWith(`${DLINK}.7`)),
-        volumes: dl.some(vb => vb.oid.startsWith(`${DLINK}.9.1`)),
-        disks: dl.some(vb => vb.oid.startsWith(`${DLINK}.10.1`)),
+        temperature: dl.some(x => x.oid.startsWith(`${DLINK}.7`)),
+        volumes: dl.some(x => x.oid.startsWith(`${DLINK}.9.1`)),
+        disks: dl.some(x => x.oid.startsWith(`${DLINK}.10.1`)),
       },
     };
     if (c.powerUrl) {
@@ -332,7 +378,9 @@ async function test(c) {
     return res;
   } catch (e) {
     return { ok: false, error: e.message };
-  } finally { try { s.close(); } catch (_) { /* ignore */ } }
+  } finally {
+    try { s.close(); } catch (_) { /* ignore */ }
+  }
 }
 
 function saveConfig(c) {
