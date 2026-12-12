@@ -40,6 +40,7 @@ async function tick() {
       metrics.readFilesystems(), metrics.readPower(), metrics.readSensors(),
     ]);
     net.addSample(netc);
+    nas.setHostFilesystems(fsys);
     if (info) info.netIfaces = Object.keys(netc.ifaces);
     if (power.watts != null) { powerRing.push({ t: Date.now(), w: power.watts }); while (powerRing.length > 300) powerRing.shift(); }
     sys.add({ cpu: cpu ? cpu.total : null, mem: mem && mem.total ? (mem.used / mem.total) * 100 : null, watts: power.watts, temp: sensors.cpuTemp });

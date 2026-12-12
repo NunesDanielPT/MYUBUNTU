@@ -999,7 +999,7 @@
     $('#nas-w').textContent = p.watts != null ? `${p.source === 'estimate' ? '≈ ' : ''}${p.watts.toFixed(1)} W` : '—';
     $('#nas-w-src').textContent = p.source === 'plug' ? 'tomada inteligente' : `estimativa${p.error ? ' (tomada: ' + p.error + ')' : ''}`;
     $('#nas-temp').innerHTML = snap.temp != null ? tempHtml(snap.temp) : '—';
-    $('#nas-fan').textContent = snap.fan != null ? `ventoinha ${snap.fan} RPM` : '';
+    $('#nas-fan').textContent = snap.fan != null ? `ventoinha ${snap.fan}` : '';
     $('#nas-net').innerHTML = snap.net ? `<span class="arrow dl">↓</span>${fmtBits(snap.net.rx)}` : '—';
     $('#nas-net2').textContent = snap.net ? `↑ ${fmtBits(snap.net.tx)}` : '';
     $('#nas-up').textContent = snap.uptime != null ? fmtUptime(snap.uptime) : '—';
@@ -1007,7 +1007,7 @@
     const vols = (snap.volumes || []).map(v => {
       const pct = v.total ? ((v.used || 0) / v.total) * 100 : 0;
       const col = pct >= 90 ? 'var(--bad)' : pct >= 75 ? 'var(--warn)' : 'linear-gradient(90deg,#00a888,#338ced)';
-      return `<div class="fs nas-vol"><div class="fs-top"><b>${esc(v.name)}</b><span>${esc([v.raid, v.fs].filter(Boolean).join(' · '))}</span></div>
+      return `<div class="fs nas-vol"><div class="fs-top"><b>${esc(v.name)}</b><span>${esc([v.raid, v.fs, v.source === 'mount' ? 'via ' + v.mount : ''].filter(Boolean).join(' · '))}</span></div>
         <div class="bar"><i style="width:${pct}%;background:${col}"></i></div>
         <div class="fs-nums"><span><b>${fmtBytes(v.used || 0, 1)}</b> de ${fmtBytes(v.total, 1)}</span><span><b>${pct.toFixed(0)}%</b> · livre ${fmtBytes(v.free || 0, 1)}</span></div></div>`;
     }).join('');
@@ -1043,7 +1043,7 @@
     try {
       const r = await api('/api/nas/test', { method: 'POST', body: JSON.stringify(c) });
       if (!r.ok) { box.innerHTML = `<span class="no">✕ ${esc(r.error)}</span>`; return; }
-      const L = { cpu: 'CPU', ram: 'RAM', dlink: 'MIB D-Link', temperature: 'Temperatura do sistema', volumes: 'Volumes', disks: 'Discos (temperatura)', plug: 'Tomada inteligente' };
+      const L = { cpu: 'CPU', ram: 'RAM', dlink: 'MIB D-Link', temperature: `Temperatura do sistema${r.temp != null ? ` (${r.temp} °C)` : ''}`, fan: 'Ventoinha', volumes: `Volumes${r.volumesVia === 'mount' ? ' (pelas partilhas montadas no servidor)' : ''}`, disks: 'Discos e temperatura dos discos (tabela D-Link — esta NAS pode demorar ou não responder)', plug: 'Tomada inteligente' };
       box.innerHTML = `<span class="ok">✓ Ligado por SNMP ${esc(r.version || '')}: ${esc(r.name || '')} ${esc((r.descr || '').slice(0, 80))}</span>`
         + Object.entries(r.checks).map(([k, v]) => `<span class="${v ? 'ok' : 'no'}">${v ? '✓' : '✕'} ${L[k] || k}${k === 'plug' && v ? ` (${r.plugWatts} W)` : ''}${k === 'plug' && !v && r.plugError ? ` — ${esc(r.plugError)}` : ''}</span>`).join('');
     } catch (e) { box.innerHTML = `<span class="no">✕ ${esc(e.message)}</span>`; }

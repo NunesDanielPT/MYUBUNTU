@@ -152,6 +152,28 @@ function walk(oid, max = 400, sess = session, ver = version) {
   });
 }
 
+// Walk with GetNext, one row per request. Stops at the end of the subtree, after max rows or on the first timeout
+// (keeps what it already got) — the DNS-340L agent stalls on some tables, so GetBulk would lose everything.
+function nextWalk(base, { max = 120, sess = session } = {}) {
+  return new Promise((resolve) => {
+    const rows = [];
+    if (!sess) return resolve(rows);
+    let cur = base;
+    const step = () => {
+      sess.getNext([cur], (err, vbs) => {
+        if (err || !vbs || !vbs[0] || snmp.isVarbindError(vbs[0])) return resolve(rows);
+        const vb = vbs[0];
+        if (!vb.oid.startsWith(base + '.') || vb.oid === cur) return resolve(rows);
+        rows.push({ oid: vb.oid, value: val(vb) });
+        cur = vb.oid;
+        if (rows.length >= max) return resolve(rows);
+        step();
+      });
+    };
+    step();
+  });
+}
+
 // "914.4 GB" / "1.8TB" / "1874326528 KB" -> bytes
 function parseSize(s) {
   if (s == null) return null;
@@ -164,9 +186,11 @@ function parseSize(s) {
 function parseTempC(s) {
   if (s == null) return null;
   const str = String(s);
-  const c = str.match(/(-?[\d.]+)\s*°?\s*C/i);
+  const cg = str.match(/Centigrade\s*[:=]\s*(-?[\d.]+)/i); // DNS-340L: "Centigrade:49  Fahrenheit:120"
+  if (cg) return Number(cg[1]);
+  const c = str.match(/(-?[\d.]+)\s*°?\s*C\b/i);
   if (c) return Number(c[1]);
-  const f = str.match(/(-?[\d.]+)\s*°?\s*F/i);
+  const f = str.match(/(-?[\d.]+)\s*°?\s*F\b/i) || str.match(/Fahrenheit\s*[:=]\s*(-?[\d.]+)/i);
   if (f) return Math.round(((Number(f[1]) - 32) * 5) / 9);
   const n = Number(str);
   return Number.isFinite(n) ? n : null;
@@ -213,37 +237,61 @@ function findWatts(obj, path) {
 }
 
 // ---------------- polling ----------------
-async function pollStatic() {
-  const rows = await walk(DLINK);
-  const scal = (n) => { const r = rows.find(x => x.oid === `${DLINK}.${n}.0` || x.oid === `${DLINK}.${n}`); return r ? r.value : null; };
-  const vols = table(rows, `${DLINK}.9.1`);
-  const disks = table(rows, `${DLINK}.10.1`);
-  const ups = table(rows, `${DLINK}.11.1`);
-  let volumes = Object.values(vols).map(v => {
-    const total = parseSize(v[5]);
-    const free = parseSize(v[6]);
-    return { name: v[2] || 'Volume', fs: v[3] || '', raid: v[4] || '', total, free, used: total != null && free != null ? total - free : null };
-  }).filter(v => v.total);
-  if (!volumes.length) {
-    // fallback: HOST-RESOURCES hrStorage (fixed disks mounted under /mnt)
-    const hr = table(await walk(HR_STORAGE), HR_STORAGE);
-    volumes = Object.values(hr).filter(r => /^\/mnt\//.test(r[3] || '') && r[4] > 0 && r[5] > 0).map(r => {
-      const unit = Number(r[4]);
-      return { name: r[3], fs: '', raid: '', total: r[5] * unit, used: r[6] * unit, free: (r[5] - r[6]) * unit };
-    });
+// D-Link tables (volumes / disks / UPS) are slow or hang on some firmwares: try them in the background
+// with a long timeout, at most every 10 minutes, never blocking the live poll.
+let tables = { volumes: [], disks: [], ups: [], tried: 0, ok: false, busy: false };
+function loadTablesInBackground() {
+  if (tables.busy || Date.now() - tables.tried < 600000) return;
+  tables.busy = true;
+  tables.tried = Date.now();
+  const sess = snmp.createSession(cfg.host, cfg.community, { version: version || snmp.Version2c, port: cfg.port, timeout: 15000, retries: 0 });
+  sess.on('error', () => {});
+  (async () => {
+    const vrows = await nextWalk(`${DLINK}.9`, { max: 60, sess });
+    const drows = vrows.length ? await nextWalk(`${DLINK}.10`, { max: 60, sess }) : [];
+    const urows = drows.length ? await nextWalk(`${DLINK}.11`, { max: 30, sess }) : [];
+    const vols = table(vrows, `${DLINK}.9.1`);
+    const disks = table(drows, `${DLINK}.10.1`);
+    const ups = table(urows, `${DLINK}.11.1`);
+    tables.volumes = Object.values(vols).map(v => {
+      const total = parseSize(v[5]);
+      const free = parseSize(v[6]);
+      return { name: v[2] || 'Volume', fs: v[3] || '', raid: v[4] || '', total, free, used: total != null && free != null ? total - free : null, source: 'snmp' };
+    }).filter(v => v.total);
+    tables.disks = Object.values(disks).map(d => ({ vendor: d[2] || '', model: d[3] || '', serial: d[4] || '', temp: parseTempC(d[5]), capacity: d[6] || '' }));
+    tables.ups = Object.values(ups).map(u => ({ mode: u[2], product: u[4], charge: u[5], status: u[6] }));
+    tables.ok = vrows.length > 0;
+  })().catch(() => {}).finally(() => { tables.busy = false; try { sess.close(); } catch (_) { /* ignore */ } });
+}
+
+// Fallback for volumes: the NAS shares this server already mounts (NFS/CIFS from the NAS IP).
+// D-Link naming: HD_a2 -> Volume_1, HD_b2 -> Volume_2, ...
+let hostMounts = [];
+function setHostFilesystems(list) { hostMounts = list || []; }
+function volumesFromMounts() {
+  const seen = new Map();
+  for (const f of hostMounts) {
+    if (!f.network || !cfg.host || !String(f.dev).includes(cfg.host)) continue;
+    const m = String(f.dev).match(/HD_([a-h])\d/i);
+    const name = m ? `Volume_${m[1].toLowerCase().charCodeAt(0) - 96}` : String(f.dev).split(':').pop();
+    const key = m ? name : `${f.total}|${f.used}`; // same disk mounted twice -> one entry
+    if (!seen.has(key)) seen.set(key, { name, fs: f.type, raid: '', total: f.total, used: f.used, free: f.free, source: 'mount', mount: f.mount });
   }
+  return [...seen.values()].sort((a, b) => a.name.localeCompare(b.name));
+}
+
+async function pollStatic() {
+  const sc = await get([`${DLINK}.2.0`, `${DLINK}.3.0`, `${DLINK}.7.0`, `${DLINK}.8.0`]);
   staticInfo = {
-    dlink: rows.length > 0,
-    hostname: scal(3),
-    firmware: scal(2),
-    tempRaw: scal(7),
-    fanRaw: scal(8),
-    volumes,
-    disks: Object.values(disks).map(d => ({ vendor: d[2] || '', model: d[3] || '', serial: d[4] || '', temp: parseTempC(d[5]), capacity: d[6] || '' })),
-    ups: Object.values(ups).map(u => ({ mode: u[2], product: u[4], charge: u[5], status: u[6] })),
+    dlink: sc[`${DLINK}.7.0`] != null || sc[`${DLINK}.3.0`] != null,
+    firmware: sc[`${DLINK}.2.0`],
+    hostname: sc[`${DLINK}.3.0`],
+    tempRaw: sc[`${DLINK}.7.0`],
+    fanRaw: sc[`${DLINK}.8.0`],
   };
+  loadTablesInBackground();
   if (!ifIndexes) {
-    const ifs = await walk(IF_DESCR);
+    const ifs = await nextWalk(IF_DESCR, { max: 20 });
     ifIndexes = ifs.filter(r => /^(eth|egiga|bond|en)/i.test(String(r.value))).map(r => ({ idx: r.oid.slice(IF_DESCR.length + 1), name: r.value }));
   }
 }
@@ -302,7 +350,11 @@ async function poll() {
     }
 
     const temp = parseTempC(staticInfo.tempRaw);
-    const fan = staticInfo.fanRaw != null ? Number(String(staticInfo.fanRaw).match(/\d+/) || 0) : null;
+    const fanStr = staticInfo.fanRaw != null ? String(staticInfo.fanRaw).trim() : null;
+    const rpmM = fanStr && fanStr.match(/(\d+)\s*rpm/i);
+    const fan = fanStr == null ? null : rpmM ? `${rpmM[1]} RPM` : /stop|off/i.test(fanStr) ? 'parada' : fanStr.replace(/^fan\d*:\s*/i, '');
+    const volumes = tables.volumes.length ? tables.volumes : volumesFromMounts();
+    const diskList = tables.disks;
 
     // power
     let power = null;
@@ -313,7 +365,7 @@ async function poll() {
       } catch (e) { power = { watts: null, source: 'plug', error: e.message }; }
     }
     if (!power || power.watts == null) {
-      const nDisks = staticInfo.disks && staticInfo.disks.length ? staticInfo.disks.length : (staticInfo.volumes || []).length;
+      const nDisks = diskList.length || volumes.length;
       const w = Number(cfg.powerBaseW) + nDisks * Number(cfg.powerDiskW) + ((cpu || 0) / 100) * 3;
       power = { watts: w, source: 'estimate', error: power && power.error };
     }
@@ -330,7 +382,7 @@ async function poll() {
       uptime: s.sysUpTime != null ? s.sysUpTime / 100 : null,
       load: [s.load1, s.load5, s.load15].map(x => (x == null ? null : Number(x))),
       cpu, mem, net, temp, fan, power,
-      volumes: staticInfo.volumes || [], disks: staticInfo.disks || [], ups: staticInfo.ups || [],
+      volumes, disks: diskList, ups: tables.ups, tablesOk: tables.ok,
     };
   } catch (e) {
     snapshot = { ok: false, t, name: cfg.name, model: cfg.model, bays: cfg.bays, host: cfg.host, error: e.message };
@@ -346,6 +398,7 @@ function start() {
   snapshot = null;
   if (session) { try { session.close(); } catch (_) { /* ignore */ } session = null; }
   prevCpu = null; prevNet = null; ifIndexes = null; lastStatic = 0; version = null;
+  tables = { volumes: [], disks: [], ups: [], tried: 0, ok: false, busy: false };
   if (cfg.enabled && cfg.host) { poll(); timer = setInterval(poll, POLL_MS); }
   else listeners.forEach(fn => fn(null));
 }
@@ -357,19 +410,26 @@ async function test(c) {
   if (!ver) return { ok: false, error: `Sem resposta SNMP de ${c.host}:${c.port} (tentei v2c e v1). Confirma o IP, a community e se o SNMP está ligado e aplicado na NAS.` };
   const s = makeSession(c, ver);
   try {
-    const r = await get([O.sysDescr, O.sysName, O.cpuIdle, O.ssCpuIdle, O.memTotal], s);
-    const dl = await walk(DLINK, 400, s, ver);
-    const hrp = r[O.cpuIdle] == null && r[O.ssCpuIdle] == null ? await walk(HR_PROC_LOAD, 50, s, ver) : [];
+    const r = await get([O.sysDescr, O.sysName, O.cpuIdle, O.ssCpuIdle, O.memTotal, `${DLINK}.3.0`, `${DLINK}.7.0`, `${DLINK}.8.0`], s);
+    const hrp = r[O.cpuIdle] == null && r[O.ssCpuIdle] == null ? await nextWalk(HR_PROC_LOAD, { max: 8, sess: s }) : [];
+    const slow = snmp.createSession(c.host, c.community, { version: ver, port: c.port, timeout: 8000, retries: 0 });
+    slow.on('error', () => {});
+    const vrow = await nextWalk(`${DLINK}.9`, { max: 2, sess: slow });
+    try { slow.close(); } catch (_) { /* ignore */ }
+    const mountVols = hostMounts.filter(f => f.network && String(f.dev).includes(c.host)).length;
     const res = {
       ok: true, version: ver === snmp.Version1 ? 'v1' : 'v2c', descr: r[O.sysDescr], name: r[O.sysName],
       checks: {
         cpu: r[O.cpuIdle] != null || r[O.ssCpuIdle] != null || hrp.length > 0,
         ram: r[O.memTotal] != null,
-        dlink: dl.length > 0,
-        temperature: dl.some(x => x.oid.startsWith(`${DLINK}.7`)),
-        volumes: dl.some(x => x.oid.startsWith(`${DLINK}.9.1`)),
-        disks: dl.some(x => x.oid.startsWith(`${DLINK}.10.1`)),
+        dlink: r[`${DLINK}.3.0`] != null || r[`${DLINK}.7.0`] != null,
+        temperature: parseTempC(r[`${DLINK}.7.0`]) != null,
+        fan: r[`${DLINK}.8.0`] != null,
+        volumes: vrow.length > 0 || mountVols > 0,
+        disks: vrow.length > 0,
       },
+      temp: parseTempC(r[`${DLINK}.7.0`]),
+      volumesVia: vrow.length ? 'snmp' : mountVols ? 'mount' : null,
     };
     if (c.powerUrl) {
       try { const w = Number(findWatts(await fetchJSON(c.powerUrl), c.powerField)); res.checks.plug = Number.isFinite(w); res.plugWatts = w; }
@@ -402,5 +462,6 @@ module.exports = {
   history: (r) => store.history(r),
   persist: () => store.persist(),
   onUpdate: (fn) => listeners.push(fn),
-  _parse: { parseSize, parseTempC },
+  setHostFilesystems,
+  _parse: { parseSize, parseTempC, volumesFromMounts },
 };
