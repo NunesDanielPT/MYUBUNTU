@@ -287,6 +287,8 @@
           <label>Nº de baias<input class="input" id="nf-bays" type="number" min="1" max="8"></label>
           <label class="wide">Página web da NAS (botão "Abrir")<input class="input" id="nf-web" placeholder="http://192.168.0.50"></label>
         </div>
+        <label class="nf-check nf-warn"><input type="checkbox" id="nf-tables"> Ler tabela de volumes/discos da D-Link (temperatura dos discos)</label>
+        <p class="muted small" style="margin:4px 0 0">⚠️ Em algumas DNS-340L esta tabela <b>encrava o SNMP da NAS</b> até reiniciar. Deixa desligado se o teste deixar de responder. Os volumes aparecem na mesma através das partilhas montadas no servidor.</p>
         <h3>Energia</h3>
         <p class="muted small">A NAS não mede o próprio consumo. Sem tomada inteligente, o valor é uma <b>estimativa</b>: base + W por disco + carga do CPU. Com uma tomada Shelly/Tasmota mete o URL dela e vês os watts reais.</p>
         <div class="nf-grid">

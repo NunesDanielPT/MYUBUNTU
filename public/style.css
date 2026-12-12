@@ -398,3 +398,4 @@ button.st-btn:hover { border-color: var(--dl); }
 .nf-test .ok { color: #7ee08a; } .nf-test .no { color: #ff9a9a; }
 @media (max-width: 1150px) { .nas-body { grid-template-columns: 120px 1fr; } .nas-vols { grid-column: 1 / -1; } .nf-grid { grid-template-columns: 1fr 1fr; } }
 @media (max-width: 640px) { .nas-body, .nas-mid { grid-template-columns: 1fr; } .nas-img { max-width: 140px; } }
+.nf-warn { margin-top: 14px; font-weight: 500; }

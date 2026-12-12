@@ -24,6 +24,7 @@ const DEFAULTS = {
   powerBaseW: 12,        // estimate: enclosure + board + fan
   powerDiskW: 5,         // estimate: per spinning disk
   webUrl: '',            // link to the NAS web UI
+  readTables: false,     // D-Link volume/disk tables — they freeze snmpd on some DNS-340L firmwares
 };
 
 let cfg = { ...DEFAULTS, ...loadJSON(FILE, {}) };
@@ -241,6 +242,7 @@ function findWatts(obj, path) {
 // with a long timeout, at most every 10 minutes, never blocking the live poll.
 let tables = { volumes: [], disks: [], ups: [], tried: 0, ok: false, busy: false };
 function loadTablesInBackground() {
+  if (!cfg.readTables) return;
   if (tables.busy || Date.now() - tables.tried < 600000) return;
   tables.busy = true;
   tables.tried = Date.now();
@@ -412,10 +414,7 @@ async function test(c) {
   try {
     const r = await get([O.sysDescr, O.sysName, O.cpuIdle, O.ssCpuIdle, O.memTotal, `${DLINK}.3.0`, `${DLINK}.7.0`, `${DLINK}.8.0`], s);
     const hrp = r[O.cpuIdle] == null && r[O.ssCpuIdle] == null ? await nextWalk(HR_PROC_LOAD, { max: 8, sess: s }) : [];
-    const slow = snmp.createSession(c.host, c.community, { version: ver, port: c.port, timeout: 8000, retries: 0 });
-    slow.on('error', () => {});
-    const vrow = await nextWalk(`${DLINK}.9`, { max: 2, sess: slow });
-    try { slow.close(); } catch (_) { /* ignore */ }
+    const vrow = []; // never probe the D-Link tables here: they can freeze the NAS's SNMP agent
     const mountVols = hostMounts.filter(f => f.network && String(f.dev).includes(c.host)).length;
     const res = {
       ok: true, version: ver === snmp.Version1 ? 'v1' : 'v2c', descr: r[O.sysDescr], name: r[O.sysName],
@@ -425,11 +424,10 @@ async function test(c) {
         dlink: r[`${DLINK}.3.0`] != null || r[`${DLINK}.7.0`] != null,
         temperature: parseTempC(r[`${DLINK}.7.0`]) != null,
         fan: r[`${DLINK}.8.0`] != null,
-        volumes: vrow.length > 0 || mountVols > 0,
-        disks: vrow.length > 0,
+        volumes: mountVols > 0,
       },
       temp: parseTempC(r[`${DLINK}.7.0`]),
-      volumesVia: vrow.length ? 'snmp' : mountVols ? 'mount' : null,
+      volumesVia: mountVols ? 'mount' : null,
     };
     if (c.powerUrl) {
       try { const w = Number(findWatts(await fetchJSON(c.powerUrl), c.powerField)); res.checks.plug = Number.isFinite(w); res.plugWatts = w; }

@@ -1016,17 +1016,17 @@
   }
 
   // settings modal
-  const NF = { enabled: '#nf-enabled', host: '#nf-host', community: '#nf-community', port: '#nf-port', name: '#nf-name', model: '#nf-model', bays: '#nf-bays', webUrl: '#nf-web', powerUrl: '#nf-plug', powerField: '#nf-field', powerBaseW: '#nf-base', powerDiskW: '#nf-disk' };
+  const NF = { enabled: '#nf-enabled', host: '#nf-host', community: '#nf-community', port: '#nf-port', name: '#nf-name', model: '#nf-model', bays: '#nf-bays', webUrl: '#nf-web', powerUrl: '#nf-plug', powerField: '#nf-field', powerBaseW: '#nf-base', powerDiskW: '#nf-disk', readTables: '#nf-tables' };
   function nfRead() {
     const o = {};
-    for (const [k, sel] of Object.entries(NF)) o[k] = sel === '#nf-enabled' ? $(sel).checked : $(sel).value;
+    for (const [k, sel] of Object.entries(NF)) o[k] = (sel === '#nf-enabled' || sel === '#nf-tables') ? $(sel).checked : $(sel).value;
     return o;
   }
   async function openNasCfg() {
     $('#nf-test').innerHTML = '';
     try {
       const c = await api('/api/nas/config');
-      for (const [k, sel] of Object.entries(NF)) { if (sel === '#nf-enabled') $(sel).checked = c.enabled || !c.host; else $(sel).value = c[k] ?? ''; }
+      for (const [k, sel] of Object.entries(NF)) { if (sel === '#nf-enabled') $(sel).checked = c.enabled || !c.host; else if (sel === '#nf-tables') $(sel).checked = !!c.readTables; else $(sel).value = c[k] ?? ''; }
     } catch (e) { toast(e.message, 'err'); }
     $('#nas-modal').classList.remove('hidden');
     $('#nf-host').focus();
@@ -1043,7 +1043,7 @@
     try {
       const r = await api('/api/nas/test', { method: 'POST', body: JSON.stringify(c) });
       if (!r.ok) { box.innerHTML = `<span class="no">✕ ${esc(r.error)}</span>`; return; }
-      const L = { cpu: 'CPU', ram: 'RAM', dlink: 'MIB D-Link', temperature: `Temperatura do sistema${r.temp != null ? ` (${r.temp} °C)` : ''}`, fan: 'Ventoinha', volumes: `Volumes${r.volumesVia === 'mount' ? ' (pelas partilhas montadas no servidor)' : ''}`, disks: 'Discos e temperatura dos discos (tabela D-Link — esta NAS pode demorar ou não responder)', plug: 'Tomada inteligente' };
+      const L = { cpu: 'CPU', ram: 'RAM', dlink: 'MIB D-Link', temperature: `Temperatura do sistema${r.temp != null ? ` (${r.temp} °C)` : ''}`, fan: 'Ventoinha', volumes: `Volumes${r.volumesVia === 'mount' ? ' (pelas partilhas montadas no servidor)' : ''}`, plug: 'Tomada inteligente' };
       box.innerHTML = `<span class="ok">✓ Ligado por SNMP ${esc(r.version || '')}: ${esc(r.name || '')} ${esc((r.descr || '').slice(0, 80))}</span>`
         + Object.entries(r.checks).map(([k, v]) => `<span class="${v ? 'ok' : 'no'}">${v ? '✓' : '✕'} ${L[k] || k}${k === 'plug' && v ? ` (${r.plugWatts} W)` : ''}${k === 'plug' && !v && r.plugError ? ` — ${esc(r.plugError)}` : ''}</span>`).join('');
     } catch (e) { box.innerHTML = `<span class="no">✕ ${esc(e.message)}</span>`; }
