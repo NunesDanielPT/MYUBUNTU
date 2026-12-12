@@ -1,0 +1,358 @@
+'use strict';
+// NAS monitoring over SNMP v2c (tested target: D-Link ShareCenter DNS-340L, works with any net-snmp based NAS).
+// Settings are edited from the dashboard and stored in /data/nas.json.
+const snmp = require('net-snmp');
+const http = require('http');
+const https = require('https');
+const { loadJSON, saveJSON } = require('./util');
+const { createStore } = require('./sysstore');
+
+const FILE = 'nas.json';
+const POLL_MS = 5000;
+const RING = 300;
+
+const DEFAULTS = {
+  enabled: false,
+  host: process.env.NAS_HOST || '',
+  port: Number(process.env.NAS_SNMP_PORT) || 161,
+  community: process.env.NAS_SNMP_COMMUNITY || 'public',
+  name: process.env.NAS_NAME || 'NAS',
+  model: 'DNS-340L',
+  bays: 4,
+  powerUrl: '',          // Shelly / Tasmota / any JSON endpoint returning watts
+  powerField: '',        // optional dot.path inside that JSON
+  powerBaseW: 12,        // estimate: enclosure + board + fan
+  powerDiskW: 5,         // estimate: per spinning disk
+  webUrl: '',            // link to the NAS web UI
+};
+
+let cfg = { ...DEFAULTS, ...loadJSON(FILE, {}) };
+if (process.env.NAS_HOST && !loadJSON(FILE, null)) cfg.enabled = true;
+
+const store = createStore('nas-sysstats.json');
+const rings = { cpu: [], mem: [], watts: [], temp: [] };
+let session = null;
+let snapshot = null;
+let timer = null;
+let lastStatic = 0;
+let staticInfo = {};
+let prevCpu = null;
+let prevNet = null;
+let ifIndexes = null;
+let listeners = [];
+
+// ---------------- OIDs ----------------
+const O = {
+  sysDescr: '1.3.6.1.2.1.1.1.0', sysUpTime: '1.3.6.1.2.1.1.3.0', sysName: '1.3.6.1.2.1.1.5.0',
+  // UCD-SNMP-MIB
+  cpuUser: '1.3.6.1.4.1.2021.11.50.0', cpuNice: '1.3.6.1.4.1.2021.11.51.0', cpuSystem: '1.3.6.1.4.1.2021.11.52.0',
+  cpuIdle: '1.3.6.1.4.1.2021.11.53.0', cpuWait: '1.3.6.1.4.1.2021.11.54.0', cpuIrq: '1.3.6.1.4.1.2021.11.56.0', cpuSoftIrq: '1.3.6.1.4.1.2021.11.61.0',
+  ssCpuIdle: '1.3.6.1.4.1.2021.11.11.0',
+  memTotal: '1.3.6.1.4.1.2021.4.5.0', memAvail: '1.3.6.1.4.1.2021.4.6.0', memBuffer: '1.3.6.1.4.1.2021.4.14.0', memCached: '1.3.6.1.4.1.2021.4.15.0',
+  swapTotal: '1.3.6.1.4.1.2021.4.3.0', swapAvail: '1.3.6.1.4.1.2021.4.4.0',
+  load1: '1.3.6.1.4.1.2021.10.1.3.1', load5: '1.3.6.1.4.1.2021.10.1.3.2', load15: '1.3.6.1.4.1.2021.10.1.3.3',
+};
+const HR_PROC_LOAD = '1.3.6.1.2.1.25.3.3.1.2';
+const HR_STORAGE = '1.3.6.1.2.1.25.2.3.1';
+const IF_DESCR = '1.3.6.1.2.1.2.2.1.2';
+const IF_HC_IN = '1.3.6.1.2.1.31.1.1.1.6';
+const IF_HC_OUT = '1.3.6.1.2.1.31.1.1.1.10';
+const IF_IN = '1.3.6.1.2.1.2.2.1.10';
+const IF_OUT = '1.3.6.1.2.1.2.2.1.16';
+const DLINK = '1.3.6.1.4.1.171.50.1.10.1.1'; // DNS-340L-MIB nasAgent
+
+// ---------------- SNMP helpers ----------------
+function openSession() {
+  if (session) try { session.close(); } catch (_) { /* ignore */ }
+  session = snmp.createSession(cfg.host, cfg.community, { version: snmp.Version2c, port: cfg.port, timeout: 2500, retries: 1 });
+  session.on('error', () => { /* socket errors surface through requests */ });
+}
+
+function val(vb) {
+  if (!vb || snmp.isVarbindError(vb)) return null;
+  const v = vb.value;
+  if (vb.type === snmp.ObjectType.Counter64 && Buffer.isBuffer(v)) {
+    let n = 0;
+    for (const byte of v) n = n * 256 + byte;
+    return n;
+  }
+  if (Buffer.isBuffer(v)) return v.toString('utf8').replace(/\0/g, '').trim();
+  if (typeof v === 'bigint') return Number(v);
+  return v;
+}
+
+function get(oids) {
+  return new Promise((resolve, reject) => {
+    session.get(oids, (err, vbs) => {
+      if (err && !(err instanceof snmp.RequestFailedError)) return reject(err);
+      const out = {};
+      (vbs || []).forEach((vb, i) => { out[oids[i]] = val(vb); });
+      resolve(out);
+    });
+  });
+}
+
+function getMap(map) {
+  const keys = Object.keys(map);
+  return get(keys.map(k => map[k])).then(r => Object.fromEntries(keys.map(k => [k, r[map[k]]])));
+}
+
+function walk(oid, max = 400) {
+  return new Promise((resolve) => {
+    const rows = [];
+    session.subtree(oid, 20, (vbs) => {
+      for (const vb of vbs) if (!snmp.isVarbindError(vb)) rows.push({ oid: vb.oid, value: val(vb) });
+      if (rows.length > max) return true;
+      return false;
+    }, (err) => resolve(err && !rows.length ? [] : rows));
+  });
+}
+
+// "914.4 GB" / "1.8TB" / "1874326528 KB" -> bytes
+function parseSize(s) {
+  if (s == null) return null;
+  if (typeof s === 'number') return s;
+  const m = String(s).replace(',', '.').match(/([\d.]+)\s*([KMGTP]?)i?B?/i);
+  if (!m) return null;
+  const mult = { '': 1, K: 1e3, M: 1e6, G: 1e9, T: 1e12, P: 1e15 }[m[2].toUpperCase()];
+  return Number(m[1]) * mult;
+}
+function parseTempC(s) {
+  if (s == null) return null;
+  const str = String(s);
+  const c = str.match(/(-?[\d.]+)\s*°?\s*C/i);
+  if (c) return Number(c[1]);
+  const f = str.match(/(-?[\d.]+)\s*°?\s*F/i);
+  if (f) return Math.round(((Number(f[1]) - 32) * 5) / 9);
+  const n = Number(str);
+  return Number.isFinite(n) ? n : null;
+}
+
+function table(rows, base) {
+  // -> { idx: { col: value } }
+  const t = {};
+  for (const r of rows) {
+    if (!r.oid.startsWith(base + '.')) continue;
+    const [col, ...idx] = r.oid.slice(base.length + 1).split('.');
+    const k = idx.join('.');
+    (t[k] || (t[k] = {}))[col] = r.value;
+  }
+  return t;
+}
+
+// ---------------- power ----------------
+function fetchJSON(url) {
+  return new Promise((resolve, reject) => {
+    const lib = url.startsWith('https') ? https : http;
+    const req = lib.get(url, { timeout: 3000, rejectUnauthorized: false }, (res) => {
+      let b = '';
+      res.on('data', c => { b += c; });
+      res.on('end', () => { try { resolve(JSON.parse(b)); } catch (e) { reject(new Error('resposta não é JSON')); } });
+    });
+    req.on('timeout', () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
+  });
+}
+function findWatts(obj, path) {
+  if (path) return path.split('.').reduce((o, k) => (o == null ? o : o[k]), obj);
+  const keys = ['apower', 'Power', 'power', 'active_power', 'act_power', 'watts', 'W'];
+  const seen = new Set();
+  const stack = [obj];
+  while (stack.length) {
+    const o = stack.shift();
+    if (!o || typeof o !== 'object' || seen.has(o)) continue;
+    seen.add(o);
+    for (const k of keys) if (typeof o[k] === 'number') return o[k];
+    for (const v of Object.values(o)) if (v && typeof v === 'object') stack.push(v);
+  }
+  return null;
+}
+
+// ---------------- polling ----------------
+async function pollStatic() {
+  const rows = await walk(DLINK);
+  const scal = (n) => { const r = rows.find(x => x.oid === `${DLINK}.${n}.0` || x.oid === `${DLINK}.${n}`); return r ? r.value : null; };
+  const vols = table(rows, `${DLINK}.9.1`);
+  const disks = table(rows, `${DLINK}.10.1`);
+  const ups = table(rows, `${DLINK}.11.1`);
+  let volumes = Object.values(vols).map(v => {
+    const total = parseSize(v[5]);
+    const free = parseSize(v[6]);
+    return { name: v[2] || 'Volume', fs: v[3] || '', raid: v[4] || '', total, free, used: total != null && free != null ? total - free : null };
+  }).filter(v => v.total);
+  if (!volumes.length) {
+    // fallback: HOST-RESOURCES hrStorage (fixed disks mounted under /mnt)
+    const hr = table(await walk(HR_STORAGE), HR_STORAGE);
+    volumes = Object.values(hr).filter(r => /^\/mnt\//.test(r[3] || '') && r[4] > 0 && r[5] > 0).map(r => {
+      const unit = Number(r[4]);
+      return { name: r[3], fs: '', raid: '', total: r[5] * unit, used: r[6] * unit, free: (r[5] - r[6]) * unit };
+    });
+  }
+  staticInfo = {
+    dlink: rows.length > 0,
+    hostname: scal(3),
+    firmware: scal(2),
+    tempRaw: scal(7),
+    fanRaw: scal(8),
+    volumes,
+    disks: Object.values(disks).map(d => ({ vendor: d[2] || '', model: d[3] || '', serial: d[4] || '', temp: parseTempC(d[5]), capacity: d[6] || '' })),
+    ups: Object.values(ups).map(u => ({ mode: u[2], product: u[4], charge: u[5], status: u[6] })),
+  };
+  if (!ifIndexes) {
+    const ifs = await walk(IF_DESCR);
+    ifIndexes = ifs.filter(r => /^(eth|egiga|bond|en)/i.test(String(r.value))).map(r => ({ idx: r.oid.slice(IF_DESCR.length + 1), name: r.value }));
+  }
+}
+
+async function poll() {
+  if (!cfg.enabled || !cfg.host) return;
+  const t = Date.now();
+  try {
+    if (!session) openSession();
+    if (t - lastStatic > 30000) { lastStatic = t; await pollStatic(); }
+    const s = await getMap(O);
+    if (s.sysUpTime == null && s.sysName == null) throw new Error('sem resposta SNMP (IP, community ou SNMP desligado?)');
+
+    // CPU
+    let cpu = null;
+    if (s.cpuIdle != null && s.cpuUser != null) {
+      const busy = (s.cpuUser || 0) + (s.cpuNice || 0) + (s.cpuSystem || 0) + (s.cpuIrq || 0) + (s.cpuSoftIrq || 0);
+      const total = busy + (s.cpuIdle || 0) + (s.cpuWait || 0);
+      if (prevCpu && total > prevCpu.total) cpu = Math.max(0, Math.min(100, ((busy - prevCpu.busy) / (total - prevCpu.total)) * 100));
+      prevCpu = { busy, total };
+    }
+    if (cpu == null && s.ssCpuIdle != null && !prevCpu) cpu = 100 - s.ssCpuIdle;
+    if (cpu == null && !prevCpu) {
+      const loads = (await walk(HR_PROC_LOAD)).map(r => Number(r.value)).filter(Number.isFinite);
+      if (loads.length) cpu = loads.reduce((a, b) => a + b, 0) / loads.length;
+    }
+
+    // RAM (UCD values are in kB)
+    let mem = null;
+    if (s.memTotal) {
+      const total = s.memTotal * 1024;
+      const freeish = ((s.memAvail || 0) + (s.memBuffer || 0) + (s.memCached || 0)) * 1024;
+      mem = { total, used: Math.max(0, total - freeish), cached: ((s.memBuffer || 0) + (s.memCached || 0)) * 1024, swapTotal: (s.swapTotal || 0) * 1024, swapUsed: ((s.swapTotal || 0) - (s.swapAvail || 0)) * 1024 };
+    }
+
+    // network
+    let net = null;
+    if (ifIndexes && ifIndexes.length) {
+      const oids = [];
+      for (const i of ifIndexes) oids.push(`${IF_HC_IN}.${i.idx}`, `${IF_HC_OUT}.${i.idx}`, `${IF_IN}.${i.idx}`, `${IF_OUT}.${i.idx}`);
+      const r = await get(oids);
+      let rx = 0, tx = 0;
+      for (const i of ifIndexes) {
+        rx += Number(r[`${IF_HC_IN}.${i.idx}`] ?? r[`${IF_IN}.${i.idx}`] ?? 0);
+        tx += Number(r[`${IF_HC_OUT}.${i.idx}`] ?? r[`${IF_OUT}.${i.idx}`] ?? 0);
+      }
+      if (prevNet) {
+        const dt = (t - prevNet.t) / 1000;
+        let drx = rx - prevNet.rx, dtx = tx - prevNet.tx;
+        if (drx < 0) drx += 2 ** 32; // 32-bit counter wrap
+        if (dtx < 0) dtx += 2 ** 32;
+        net = { rx: (drx * 8) / dt, tx: (dtx * 8) / dt };
+      }
+      prevNet = { rx, tx, t };
+    }
+
+    const temp = parseTempC(staticInfo.tempRaw);
+    const fan = staticInfo.fanRaw != null ? Number(String(staticInfo.fanRaw).match(/\d+/) || 0) : null;
+
+    // power
+    let power = null;
+    if (cfg.powerUrl) {
+      try {
+        const w = Number(findWatts(await fetchJSON(cfg.powerUrl), cfg.powerField));
+        if (Number.isFinite(w)) power = { watts: w, source: 'plug' };
+      } catch (e) { power = { watts: null, source: 'plug', error: e.message }; }
+    }
+    if (!power || power.watts == null) {
+      const nDisks = staticInfo.disks && staticInfo.disks.length ? staticInfo.disks.length : (staticInfo.volumes || []).length;
+      const w = Number(cfg.powerBaseW) + nDisks * Number(cfg.powerDiskW) + ((cpu || 0) / 100) * 3;
+      power = { watts: w, source: 'estimate', error: power && power.error };
+    }
+
+    const sample = { cpu, mem: mem ? (mem.used / mem.total) * 100 : null, watts: power.watts, temp };
+    store.add(sample);
+    for (const k of Object.keys(rings)) { if (sample[k] != null) { rings[k].push(sample[k]); while (rings[k].length > RING) rings[k].shift(); } }
+
+    snapshot = {
+      ok: true, t,
+      name: cfg.name, model: cfg.model, bays: cfg.bays, webUrl: cfg.webUrl, host: cfg.host,
+      hostname: staticInfo.hostname || s.sysName, firmware: staticInfo.firmware, descr: s.sysDescr,
+      uptime: s.sysUpTime != null ? s.sysUpTime / 100 : null,
+      load: [s.load1, s.load5, s.load15].map(x => (x == null ? null : Number(x))),
+      cpu, mem, net, temp, fan, power,
+      volumes: staticInfo.volumes || [], disks: staticInfo.disks || [], ups: staticInfo.ups || [],
+    };
+  } catch (e) {
+    snapshot = { ok: false, t, name: cfg.name, model: cfg.model, bays: cfg.bays, host: cfg.host, error: e.message };
+    try { session.close(); } catch (_) { /* ignore */ }
+    session = null; prevCpu = null; prevNet = null; ifIndexes = null; lastStatic = 0;
+  }
+  listeners.forEach(fn => fn(snapshot));
+}
+
+function start() {
+  clearInterval(timer);
+  snapshot = null;
+  if (session) { try { session.close(); } catch (_) { /* ignore */ } session = null; }
+  prevCpu = null; prevNet = null; ifIndexes = null; lastStatic = 0;
+  if (cfg.enabled && cfg.host) { poll(); timer = setInterval(poll, POLL_MS); }
+  else listeners.forEach(fn => fn(null));
+}
+
+// One-off probe used by the "Testar ligação" button: reports what the NAS exposes.
+async function test(c) {
+  const s = snmp.createSession(c.host, c.community || 'public', { version: snmp.Version2c, port: Number(c.port) || 161, timeout: 3000, retries: 1 });
+  const g = (oids) => new Promise((res) => s.get(oids, (err, vbs) => res(err && !vbs ? oids.map(() => null) : vbs.map(val))));
+  const sub = (oid) => new Promise((res) => { const rows = []; s.subtree(oid, 20, (vbs) => { vbs.forEach(vb => { if (!snmp.isVarbindError(vb)) rows.push(vb); }); return rows.length > 200; }, () => res(rows)); });
+  try {
+    const [descr, name] = await g([O.sysDescr, O.sysName]);
+    if (descr == null && name == null) return { ok: false, error: 'Sem resposta SNMP. Confirma o IP, a community e se o SNMP está ligado na NAS.' };
+    const [cpuIdle, memTotal] = await g([O.cpuIdle, O.memTotal]);
+    const dl = await sub(DLINK);
+    const hrp = cpuIdle == null ? await sub(HR_PROC_LOAD) : [];
+    const res = {
+      ok: true, descr, name,
+      checks: {
+        cpu: cpuIdle != null || hrp.length > 0,
+        ram: memTotal != null,
+        dlink: dl.length > 0,
+        temperature: dl.some(vb => vb.oid.startsWith(`${DLINK}.7`)),
+        volumes: dl.some(vb => vb.oid.startsWith(`${DLINK}.9.1`)),
+        disks: dl.some(vb => vb.oid.startsWith(`${DLINK}.10.1`)),
+      },
+    };
+    if (c.powerUrl) {
+      try { const w = Number(findWatts(await fetchJSON(c.powerUrl), c.powerField)); res.checks.plug = Number.isFinite(w); res.plugWatts = w; }
+      catch (e) { res.checks.plug = false; res.plugError = e.message; }
+    }
+    return res;
+  } catch (e) {
+    return { ok: false, error: e.message };
+  } finally { try { s.close(); } catch (_) { /* ignore */ } }
+}
+
+function saveConfig(c) {
+  const clean = {};
+  for (const k of Object.keys(DEFAULTS)) if (c[k] !== undefined) clean[k] = typeof DEFAULTS[k] === 'number' ? Number(c[k]) : typeof DEFAULTS[k] === 'boolean' ? !!c[k] : String(c[k]).trim();
+  cfg = { ...cfg, ...clean };
+  saveJSON(FILE, cfg);
+  start();
+  return cfg;
+}
+
+module.exports = {
+  start,
+  test,
+  saveConfig,
+  config: () => cfg,
+  snapshot: () => snapshot,
+  rings: () => rings,
+  history: (r) => store.history(r),
+  persist: () => store.persist(),
+  onUpdate: (fn) => listeners.push(fn),
+  _parse: { parseSize, parseTempC },
+};

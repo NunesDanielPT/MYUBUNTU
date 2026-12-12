@@ -114,6 +114,41 @@
       </div>
     </section>
 
+    <!-- NAS -->
+    <section class="card nas-card" id="nas-card">
+      <div class="card-head">
+        <h2 id="nas-title">NAS</h2>
+        <div class="head-actions">
+          <span class="muted" id="nas-sub"></span>
+          <a class="btn hidden" id="nas-web" target="_blank" rel="noopener">Abrir NAS ↗</a>
+          <button class="btn xp-btn hidden" data-xp="nas" id="nas-xp" title="Ver histórico">⤢ Histórico</button>
+          <button class="btn icon" id="nas-cfg" title="Definições da NAS">⚙</button>
+        </div>
+      </div>
+      <div class="nas-empty" id="nas-empty">
+        <div class="nas-img" id="nas-img-empty"></div>
+        <div><b>Liga a tua NAS ao MYUBUNTU</b><p class="muted">Mete o IP da NAS e a community SNMP para veres o CPU, a RAM, a temperatura, os volumes e a energia — com histórico igual ao do servidor.</p>
+        <button class="btn primary" id="nas-setup">⚙ Configurar NAS</button></div>
+      </div>
+      <div class="nas-body hidden" id="nas-body">
+        <div class="nas-img" id="nas-img"></div>
+        <div class="nas-mid">
+          <div class="nas-rings">
+            <div class="nas-ring"><div class="ring" id="ring-nas-cpu"></div><span>CPU</span></div>
+            <div class="nas-ring"><div class="ring" id="ring-nas-mem"></div><span id="nas-mem-lbl">RAM</span></div>
+          </div>
+          <div class="nas-tiles">
+            <div><span>Energia</span><b id="nas-w">—</b><small id="nas-w-src"></small></div>
+            <div><span>Temperatura</span><b id="nas-temp">—</b><small id="nas-fan"></small></div>
+            <div><span>Rede</span><b id="nas-net">—</b><small id="nas-net2"></small></div>
+            <div><span>Uptime</span><b id="nas-up">—</b><small id="nas-load"></small></div>
+          </div>
+        </div>
+        <div class="nas-vols" id="nas-vols"></div>
+      </div>
+      <div class="nas-err hidden" id="nas-err"></div>
+    </section>
+
     <!-- Disks -->
     <section class="card">
       <div class="card-head"><h2>Discos</h2><span class="muted">uso e atividade em tempo real</span></div>
@@ -234,6 +269,38 @@
       <div class="legend" id="xp-legend"></div>
       <div class="chart-wrap xp-chart"><canvas id="xp-line"></canvas><canvas id="xp-bars" class="hidden"></canvas><div class="xp-empty hidden" id="xp-empty">Ainda sem dados neste período — o histórico começa a ser gravado quando o MYUBUNTU arranca.</div></div>
       <div class="net-sum xp-sum" id="xp-sum"></div>
+    </div>
+  </div>
+
+  <!-- NAS settings -->
+  <div class="modal hidden" id="nas-modal">
+    <div class="modal-box nas-form">
+      <div class="drawer-head"><h2>Definições da NAS</h2><button class="btn ghost" id="nf-close">✕</button></div>
+      <div class="nf-body">
+        <label class="nf-check"><input type="checkbox" id="nf-enabled"> Monitorizar a NAS</label>
+        <div class="nf-grid">
+          <label>IP da NAS<input class="input" id="nf-host" placeholder="192.168.0.50"></label>
+          <label>Community SNMP<input class="input" id="nf-community" placeholder="public"></label>
+          <label>Porta SNMP<input class="input" id="nf-port" type="number" placeholder="161"></label>
+          <label>Nome a mostrar<input class="input" id="nf-name" placeholder="NasNunes"></label>
+          <label>Modelo<input class="input" id="nf-model" placeholder="DNS-340L"></label>
+          <label>Nº de baias<input class="input" id="nf-bays" type="number" min="1" max="8"></label>
+          <label class="wide">Página web da NAS (botão "Abrir")<input class="input" id="nf-web" placeholder="http://192.168.0.50"></label>
+        </div>
+        <h3>Energia</h3>
+        <p class="muted small">A NAS não mede o próprio consumo. Sem tomada inteligente, o valor é uma <b>estimativa</b>: base + W por disco + carga do CPU. Com uma tomada Shelly/Tasmota mete o URL dela e vês os watts reais.</p>
+        <div class="nf-grid">
+          <label class="wide">URL da tomada inteligente (opcional)<input class="input" id="nf-plug" placeholder="http://192.168.0.60/rpc/Switch.GetStatus?id=0"></label>
+          <label>Campo JSON (opcional)<input class="input" id="nf-field" placeholder="auto (apower / Power)"></label>
+          <label>Estimativa: base (W)<input class="input" id="nf-base" type="number" step="0.5"></label>
+          <label>Estimativa: por disco (W)<input class="input" id="nf-disk" type="number" step="0.5"></label>
+        </div>
+        <div class="nf-test" id="nf-test"></div>
+      </div>
+      <div class="ed-actions" style="padding:0 22px 20px">
+        <button class="btn" id="nf-try">🔌 Testar ligação</button>
+        <button class="btn primary" id="nf-save">Guardar</button>
+      </div>
     </div>
   </div>
 

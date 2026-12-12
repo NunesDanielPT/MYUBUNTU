@@ -9,7 +9,7 @@ Network traffic · CPU · RAM · disks · power draw · Portainer stacks · spee
 
 ![Docker](https://img.shields.io/badge/docker-ready-2496ED?logo=docker&logoColor=white)
 ![Node](https://img.shields.io/badge/node-22-339933?logo=node.js&logoColor=white)
-![Dependencies](https://img.shields.io/badge/npm%20deps-0-success)
+![Dependencies](https://img.shields.io/badge/npm%20deps-1-success)
 ![Portainer](https://img.shields.io/badge/Portainer-API-13BEF9?logo=portainer&logoColor=white)
 ![Arch](https://img.shields.io/badge/arch-amd64%20%7C%20arm64-lightgrey)
 ![License](https://img.shields.io/badge/license-MIT-blue)
@@ -29,6 +29,7 @@ Network traffic · CPU · RAM · disks · power draw · Portainer stacks · spee
 | 🧮 **RAM** | Used / available / cache, swap. |
 | ⚡ **Power** | Live watts from Intel RAPL (`psys` platform power when available), 5-min avg/max, kWh per day, battery / AC state and fan RPM (MacBook `applesmc`). |
 | 📈 **History view** | Every system card has a **⤢ Histórico** button that expands it full-screen — average + peak lines, min/max with timestamps, busiest period, kWh bars per day/month — then **⤡ Minimizar** back. |
+| 🗄️ **NAS** | A compact NAS card (drawn 4-bay enclosure with per-disk LEDs and temperatures) with CPU, RAM, system temperature, fan, network, volumes and power — plus the same expandable history. Read over **SNMP**, configured from the dashboard (⚙). Tested target: D-Link ShareCenter **DNS-340L**. |
 | 💽 **Disks** | Usage per filesystem (including NAS/CIFS/NFS mounts) and live read/write throughput per disk. |
 | 🐳 **Stacks & containers** | All Portainer stacks (and plain compose projects) as cards. Start / stop / restart / **recreate** (optional image pull), logs, per-container CPU / RAM, start/stop whole stacks. |
 | 📝 **Stack editor** | Edit the compose file and env vars and **redeploy** right from the dashboard. Git-based stacks redeploy from their repository. |
@@ -38,6 +39,9 @@ Network traffic · CPU · RAM · disks · power draw · Portainer stacks · spee
 <tr>
 <td width="50%"><img src="docs/history-cpu.png" alt="CPU history"><p align="center"><sub>CPU history — 24 h, average and peaks</sub></p></td>
 <td width="50%"><img src="docs/history-energy.png" alt="Energy history"><p align="center"><sub>Energy consumption per day</sub></p></td>
+</tr>
+<tr>
+<td colspan="2"><img src="docs/nas.png" alt="NAS card"><p align="center"><sub>NAS card — D-Link DNS-340L over SNMP</sub></p></td>
 </tr>
 <tr>
 <td colspan="2"><img src="docs/stacks.png" alt="Stack drawer"><p align="center"><sub>Stack drawer — containers, actions, logs and compose editor</sub></p></td>
@@ -94,6 +98,23 @@ docker compose up -d --build
 
 ---
 
+## 🗄️ NAS monitoring
+
+1. **On the NAS** (D-Link ShareCenter web UI): *Management → System Management → SNMP* → **Enable**, community `public`
+   (or your own), *Apply*. Other NAS brands: enable SNMP v2c the same way.
+2. **In MYUBUNTU**: click **⚙** on the NAS card → enter the NAS IP and community → **🔌 Testar ligação** shows exactly
+   what the NAS exposes (CPU, RAM, D-Link MIB, temperature, volumes, disks) → **Guardar**.
+3. Settings are stored in `/data/nas.json`; history in `/data/nas-sysstats.json` (same ranges as the host).
+
+| Data | Source |
+|---|---|
+| CPU %, RAM, load | `UCD-SNMP-MIB` (fallback `HOST-RESOURCES-MIB`) |
+| System temperature, fan, volumes, disks + disk temperatures, UPS | `DNS-340L-MIB` (`1.3.6.1.4.1.171.50.1.10.1.1`) |
+| Network throughput | `IF-MIB` (64-bit counters when available) |
+| Power | **Smart plug** (Shelly `…/rpc/Switch.GetStatus?id=0` → `apower`, Tasmota `…/cm?cmnd=Status%208` → `Power`, or any JSON + field path) — otherwise an **estimate**: base W + W per disk + CPU load. A NAS has no internal power meter. |
+
+---
+
 ## 🧩 How it works
 
 ```mermaid
@@ -120,7 +141,7 @@ flowchart LR
 - **Power** uses Intel RAPL energy counters. RAPL measures the CPU/SoC, not the wall socket — the `psys`
   domain (Skylake and newer) is the closest to whole-platform power.
 - **Live updates** are pushed with Server-Sent Events — no polling, no websockets library.
-- **Zero npm dependencies**: plain Node.js HTTP server + hand-made canvas/SVG charts.
+- **One npm dependency** (`net-snmp`, for the NAS): plain Node.js HTTP server + hand-made canvas/SVG charts.
 
 ### API
 

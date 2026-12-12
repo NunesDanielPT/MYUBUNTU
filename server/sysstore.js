@@ -2,11 +2,12 @@
 // System metric history (CPU %, RAM %, watts, CPU temp): per-minute ring (24 h), hourly (120 days), daily (800 days).
 const { dayKey, hourKey, loadJSON, saveJSON } = require('./util');
 
-const FILE = 'sysstats.json';
 const KEYS = ['cpu', 'mem', 'watts', 'temp'];
 const HOURS_KEEP = 121 * 24;
 const DAYS_KEEP = 800;
+const pad = (n) => String(n).padStart(2, '0');
 
+function createStore(FILE) {
 const db = loadJSON(FILE, null) || {};
 db.minutes = db.minutes || [];
 db.hours = db.hours || {};
@@ -79,8 +80,6 @@ function merge(buckets) {
   return out;
 }
 
-const pad = (n) => String(n).padStart(2, '0');
-
 function history(range) {
   const points = [];
   const now = Date.now();
@@ -131,4 +130,8 @@ function history(range) {
   return { unit: 'day', points };
 }
 
-module.exports = { add, persist, history };
+return { add, persist, history };
+}
+
+const host = createStore('sysstats.json');
+module.exports = { ...host, createStore };

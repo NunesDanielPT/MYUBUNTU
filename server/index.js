@@ -7,6 +7,7 @@ const crypto = require('crypto');
 const metrics = require('./metrics');
 const net = require('./netstore');
 const sys = require('./sysstore');
+const nas = require('./nas');
 const portainer = require('./portainer');
 const speedtest = require('./speedtest');
 const { ensureDataDir } = require('./util');
@@ -57,10 +58,12 @@ async function tick() {
   console.log(`[myubuntu] host=${info.hostname} proc=${metrics.PROC} sys=${metrics.SYS} root=${metrics.ROOT} net=${info.netScope}`);
   await tick();
   setInterval(tick, 1000);
-  setInterval(() => { net.persist(); sys.persist(); }, 30000);
+  setInterval(() => { net.persist(); sys.persist(); nas.persist(); }, 30000);
+  nas.onUpdate((snap) => broadcast('nas', snap));
+  nas.start();
 })();
 
-function shutdown() { net.persist(); sys.persist(); process.exit(0); }
+function shutdown() { net.persist(); sys.persist(); nas.persist(); process.exit(0); }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 
@@ -127,7 +130,7 @@ const server = http.createServer(async (req, res) => {
     // ---- live stream (SSE)
     if (p === '/api/stream') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-      res.write(`event: hello\ndata: ${JSON.stringify({ info, live: net.live(), power: powerRing, cpu: cpuRing, mem: memRing, temp: tempRing })}\n\n`);
+      res.write(`event: hello\ndata: ${JSON.stringify({ info, live: net.live(), power: powerRing, cpu: cpuRing, mem: memRing, temp: tempRing, nas: { snapshot: nas.snapshot(), rings: nas.rings(), enabled: nas.config().enabled && !!nas.config().host } })}\n\n`);
       if (snapshot.t) res.write(`event: metrics\ndata: ${JSON.stringify(snapshot)}\n\n`);
       clients.add(res);
       const ka = setInterval(() => res.write(': ka\n\n'), 20000);
@@ -138,6 +141,10 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/info' && m === 'GET') return send(res, 200, { info, snapshot });
     if (p === '/api/net/history' && m === 'GET') return send(res, 200, net.history(url.searchParams.get('range') || '30'));
     if (p === '/api/sys/history' && m === 'GET') return send(res, 200, sys.history(url.searchParams.get('range') || 'today'));
+    if (p === '/api/nas/history' && m === 'GET') return send(res, 200, nas.history(url.searchParams.get('range') || 'today'));
+    if (p === '/api/nas/config' && m === 'GET') return send(res, 200, nas.config());
+    if (p === '/api/nas/config' && m === 'PUT') { const b = await readBody(req); return send(res, 200, nas.saveConfig(b)); }
+    if (p === '/api/nas/test' && m === 'POST') { const b = await readBody(req); return send(res, 200, await nas.test(b)); }
     if (p === '/api/disks/refresh' && m === 'POST') return send(res, 200, await metrics.readFilesystems(true));
 
     // ---- LAN speed test (browser <-> server)

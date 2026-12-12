@@ -11,7 +11,8 @@ RUN apk add --no-cache tzdata curl \
  && apk del curl
 
 WORKDIR /app
-COPY package.json ./
+COPY package.json package-lock.json ./
+RUN npm ci --omit=dev && npm cache clean --force
 COPY server ./server
 COPY public ./public
 

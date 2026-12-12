@@ -73,7 +73,7 @@
 
   // ---------------- state ----------------
   const RING = 300;
-  const state = { info: null, live: [], power: [], cpu: [], mem: [], temp: [], memTotal: 0, disk: {}, range: localStorage.getItem('range') || '30', hist: null };
+  const state = { nasRings: { cpu: [], mem: [], watts: [], temp: [] }, nasSnap: null, info: null, live: [], power: [], cpu: [], mem: [], temp: [], memTotal: 0, disk: {}, range: localStorage.getItem('range') || '30', hist: null };
 
   // charts
   const netBars = new BarChart($('#net-chart'), {
@@ -304,10 +304,12 @@
       state.cpu = (d.cpu || []).slice(-RING);
       state.mem = (d.mem || []).slice(-RING);
       state.temp = (d.temp || []).slice(-RING);
+      if (d.nas) { state.nasRings = d.nas.rings || state.nasRings; renderNas(d.nas.enabled ? d.nas.snapshot : null, d.nas.enabled); }
       renderInfo();
       $('#net-ifaces').textContent = d.info.netIfaces && d.info.netIfaces.length ? `interfaces: ${d.info.netIfaces.join(', ')}` : '';
     });
     es.addEventListener('metrics', (e) => onMetrics(JSON.parse(e.data)));
+    es.addEventListener('nas', (e) => { const snap = JSON.parse(e.data); if (snap && snap.ok) pushNasRings(snap); renderNas(snap, !!snap); });
     es.addEventListener('speedtest', (e) => onSpeedEvent(JSON.parse(e.data)));
     es.onopen = () => { $('#conn').classList.add('on'); $('#conn span').textContent = 'ao vivo'; };
     es.onerror = () => { $('#conn').classList.remove('on'); $('#conn span').textContent = 'a religar…'; };
@@ -373,7 +375,7 @@
   }
   $('#dr-close').addEventListener('click', closeDrawer);
   $('#drawer-ov').addEventListener('click', closeDrawer);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!$('#logs').classList.contains('hidden')) closeLogs(); else if ($('#xp').classList.contains('on')) closeXp(); else closeDrawer(); } });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!$('#nas-modal').classList.contains('hidden')) $('#nas-modal').classList.add('hidden'); else if (!$('#logs').classList.contains('hidden')) closeLogs(); else if ($('#xp').classList.contains('on')) closeXp(); else closeDrawer(); } });
 
   function switchTab(t) {
     $$('.dr-tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
@@ -770,6 +772,18 @@
       ],
     },
   };
+  XP.nas = {
+    title: 'NAS',
+    endpoint: '/api/nas/history',
+    step: 5,
+    metrics: [
+      { id: 'cpu', label: 'CPU', color: C.cpu, max: 100, fmt: pctFmt, axis: (v) => `${v.toFixed(0)}%`, live: () => state.nasRings.cpu },
+      { id: 'mem', label: 'RAM', color: C.mem, max: 100, fmt: (v) => `${v.toFixed(1)}%${state.nasSnap && state.nasSnap.mem ? ` · ${fmtBin((v / 100) * state.nasSnap.mem.total)}` : ''}`, axis: (v) => `${v.toFixed(0)}%`, live: () => state.nasRings.mem },
+      { id: 'temp', label: 'Temperatura', color: TEMP_C, fmt: (v) => `${v.toFixed(1)} °C`, axis: (v) => `${v.toFixed(0)} °C`, live: () => state.nasRings.temp, minMax: 50 },
+      { id: 'watts', label: 'Potência (W)', color: C.pw, fmt: (v) => `${v.toFixed(1)} W`, axis: (v) => `${v.toFixed(v < 10 ? 1 : 0)} W`, live: () => state.nasRings.watts, minMax: 5 },
+      { id: 'wh', label: 'Consumo (kWh)', color: C.pw, bars: true, fmt: (v) => fmtKwh(v), axis: (v) => fmtKwh(v), noLive: true },
+    ],
+  };
   function fmtKwh(wh) { if (!(wh > 0)) return '0 Wh'; return wh >= 1000 ? `${(wh / 1000).toFixed(2)} kWh` : `${wh.toFixed(wh < 10 ? 2 : 0)} Wh`; }
 
   const xp = { key: null, metric: 0, range: localStorage.getItem('xpRange') || 'today', data: null, live: null };
@@ -777,13 +791,15 @@
   const xpBars = new BarChart($('#xp-bars'), { tooltip: (i) => xpTip(i) });
 
   function curMetric() { return XP[xp.key].metrics[xp.metric]; }
+  const xpStep = () => XP[xp.key].step || 1;
+  const agoLbl = (sec) => (sec >= 60 ? `${Math.floor(sec / 60)}m${sec % 60 ? String(sec % 60).padStart(2, '0') + 's' : ''}` : `${sec}s`);
 
   function xpTip(i) {
     const mt = curMetric();
     if (xp.range === 'live' && !mt.bars) {
       const arr = xp.live || [];
-      const ago = arr.length - 1 - i;
-      return `<div class="t">há ${ago}s</div><b>${arr[i] != null ? mt.fmt(arr[i]) : '—'}</b>`;
+      const ago = (arr.length - 1 - i) * xpStep();
+      return `<div class="t">há ${agoLbl(ago)}</div><b>${arr[i] != null ? mt.fmt(arr[i]) : '—'}</b>`;
     }
     const p = xp.data.points[i];
     if (mt.bars) {
@@ -826,7 +842,7 @@
     $('#xp-legend').innerHTML = mt.bars
       ? `<span><i style="background:${mt.color}"></i>Consumo por período</span>`
       : xp.range === 'live'
-        ? `<span><i style="background:${mt.color}"></i>${esc(mt.label)} · último 5 min, 1 s</span>`
+        ? `<span><i style="background:${mt.color}"></i>${esc(mt.label)} · ao vivo, a cada ${xpStep()} s</span>`
         : `<span><i style="background:${mt.color}"></i>Média</span><span style="color:${mt.color}"><i class="dash"></i><span class="muted">Pico</span></span>`;
   }
   $('#xp-metric').addEventListener('click', (e) => { if (e.target.dataset.m == null) return; xp.metric = Number(e.target.dataset.m); renderXpHead(); loadXp(); });
@@ -841,7 +857,7 @@
     Tip.hide();
     if (xp.range === 'live' && !mt.bars) { drawXpLive(); return; }
     try {
-      xp.data = await api(`/api/sys/history?range=${xp.range}`);
+      xp.data = await api(`${XP[xp.key].endpoint || '/api/sys/history'}?range=${xp.range}`);
       drawXp();
     } catch (e) { toast('Histórico: ' + e.message, 'err'); }
   }
@@ -856,10 +872,11 @@
     $('#xp-line').classList.remove('hidden');
     $('#xp-empty').classList.toggle('hidden', arr.length > 0);
     xpLine.set({ series: [{ data: arr, color: mt.color }], max: mt.max, minMax: mt.minMax, fmtY: mt.axis, capacity: RING,
-      xLabels: arr.map((_, i) => `-${arr.length - 1 - i}s`) });
+      xLabels: arr.map((_, i) => `-${agoLbl((arr.length - 1 - i) * xpStep())}`) });
     if (!arr.length) { $('#xp-sum').innerHTML = ''; return; }
     const avg = arr.reduce((a, b) => a + b, 0) / arr.length;
-    $('#xp-sum').innerHTML = tile('Agora', mt.fmt(arr[arr.length - 1])) + tile('Média 5 min', mt.fmt(avg)) + tile('Pico 5 min', mt.fmt(Math.max(...arr))) + tile('Mínimo 5 min', mt.fmt(Math.min(...arr)));
+    const win = `${Math.round((arr.length * xpStep()) / 60)} min`;
+    $('#xp-sum').innerHTML = tile('Agora', mt.fmt(arr[arr.length - 1])) + tile(`Média ${win}`, mt.fmt(avg)) + tile(`Pico ${win}`, mt.fmt(Math.max(...arr))) + tile(`Mínimo ${win}`, mt.fmt(Math.min(...arr)));
   }
 
   function drawXp() {
@@ -905,7 +922,7 @@
       + tile(`${unitLbl[0].toUpperCase() + unitLbl.slice(1)} mais carregado`, mt.fmt(busiest[mt.id].avg), busiest.title);
     if (mt.id === 'cpu') {
       const t = pts.map(p => p.temp).filter(Boolean);
-      if (t.length) html += tile('Temperatura máx.', `${Math.max(...t.map(x => x.max)).toFixed(0)} °C`);
+      if (t.length && xp.key === 'cpu') html += tile('Temperatura máx.', `${Math.max(...t.map(x => x.max)).toFixed(0)} °C`);
     }
     if (mt.id === 'watts') html += tile('Consumo no período', fmtKwh(pts.reduce((a, p) => a + (p.wh || 0), 0)));
     $('#xp-sum').innerHTML = html;
@@ -914,6 +931,134 @@
   // keep the live view moving / refresh history while open
   setInterval(() => { if (xp.key && xp.range === 'live' && !curMetric().bars) drawXpLive(); }, 1000);
   setInterval(() => { if (xp.key && xp.range !== 'live') loadXp(); }, 30000);
+
+  // ---------------- NAS ----------------
+  function pushNasRings(snap) {
+    const r = state.nasRings;
+    const add = (k, v) => { if (v != null) push(r[k], v); };
+    add('cpu', snap.cpu); add('mem', snap.mem ? (snap.mem.used / snap.mem.total) * 100 : null);
+    add('temp', snap.temp); add('watts', snap.power ? snap.power.watts : null);
+  }
+
+  function nasSvg(snap, bays) {
+    bays = Math.max(1, Math.min(8, Number(bays) || 4));
+    const disks = (snap && snap.disks) || [];
+    const ok = snap && snap.ok;
+    const active = snap && snap.net && (snap.net.rx + snap.net.tx) > 200e3;
+    const W = 34 + bays * 30;
+    let slots = '';
+    for (let i = 0; i < bays; i++) {
+      const x = 22 + i * 30;
+      const d = disks[i];
+      const present = !!d || (!disks.length && snap && (snap.volumes || []).length > i);
+      const col = !ok ? '#3a404c' : !present ? '#2c313b' : d && d.temp >= 55 ? '#eb6263' : d && d.temp >= 48 ? '#d28e05' : '#22c55e';
+      let grill = '';
+      for (let g = 0; g < 9; g++) grill += `<line x1="${x + 5}" x2="${x + 17}" y1="${52 + g * 9}" y2="${52 + g * 9}" stroke="rgba(255,255,255,.07)" stroke-width="2" stroke-linecap="round"/>`;
+      slots += `<rect x="${x}" y="40" width="22" height="104" rx="5" fill="#0b0e14" stroke="rgba(255,255,255,.07)"/>${grill}
+        <circle cx="${x + 11}" cy="160" r="3.6" fill="${col}" ${present && ok && active ? 'class="nas-led-blink"' : ''}/>
+        ${present && ok ? `<circle cx="${x + 11}" cy="160" r="8" fill="${col}" opacity=".18"/>` : ''}`;
+      if (d && d.temp != null && ok) slots += `<text x="${x + 11}" y="178" fill="#7b8494" font-size="8.5" text-anchor="middle">${Math.round(d.temp)}°</text>`;
+    }
+    const pw = ok ? '#338ced' : snap ? '#eb6263' : '#3a404c';
+    return `<svg viewBox="0 0 ${W} 196" xmlns="http://www.w3.org/2000/svg">
+      <defs><linearGradient id="nb" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#2b313d"/><stop offset="1" stop-color="#13161d"/></linearGradient></defs>
+      <rect x="6" y="6" width="${W - 12}" height="184" rx="16" fill="url(#nb)" stroke="rgba(255,255,255,.1)"/>
+      <rect x="14" y="10" width="${W - 28}" height="2" rx="1" fill="rgba(255,255,255,.12)"/>
+      <circle cx="${W - 24}" cy="24" r="4.5" fill="${pw}"/><circle cx="${W - 24}" cy="24" r="9" fill="${pw}" opacity=".2"/>
+      <text x="20" y="28" fill="#9aa3b2" font-size="10" font-weight="700" letter-spacing="1">${esc(((snap && snap.model) || 'NAS').toUpperCase())}</text>
+      ${slots}
+    </svg>`;
+  }
+
+  function renderNas(snap, enabled) {
+    state.nasSnap = snap && snap.ok ? snap : state.nasSnap;
+    const configured = enabled && snap !== null;
+    $('#nas-empty').classList.toggle('hidden', !!configured);
+    $('#nas-body').classList.toggle('hidden', !configured || !(snap && snap.ok) && !state.nasSnap);
+    $('#nas-xp').classList.toggle('hidden', !configured);
+    $('#nas-err').classList.toggle('hidden', !(snap && !snap.ok));
+    if (!configured) { $('#nas-img-empty').innerHTML = nasSvg(null, 4); $('#nas-title').textContent = 'NAS'; $('#nas-sub').textContent = ''; $('#nas-web').classList.add('hidden'); return; }
+    if (!snap.ok) {
+      $('#nas-err').textContent = `Sem ligação à NAS (${snap.host}): ${snap.error}`;
+      $('#nas-img').innerHTML = nasSvg(snap, snap.bays);
+      return;
+    }
+    $('#nas-title').textContent = `NAS · ${snap.name || snap.hostname || 'NAS'}`;
+    $('#nas-sub').textContent = [snap.model, snap.host, snap.firmware && `fw ${snap.firmware}`].filter(Boolean).join(' · ');
+    const web = $('#nas-web');
+    web.classList.toggle('hidden', !snap.webUrl);
+    if (snap.webUrl) web.href = snap.webUrl;
+    $('#nas-img').innerHTML = nasSvg(snap, snap.bays);
+    ring($('#ring-nas-cpu'), snap.cpu || 0, C.cpu, snap.cpu != null ? `${snap.cpu.toFixed(0)}%` : '—', 'CPU');
+    if (snap.mem) {
+      const pct = (snap.mem.used / snap.mem.total) * 100;
+      ring($('#ring-nas-mem'), pct, C.mem, `${pct.toFixed(0)}%`, fmtBin(snap.mem.used));
+      $('#nas-mem-lbl').textContent = `RAM · ${fmtBin(snap.mem.total, 0)}`;
+    } else ring($('#ring-nas-mem'), 0, C.mem, '—', 'sem dados');
+    const p = snap.power || {};
+    $('#nas-w').textContent = p.watts != null ? `${p.source === 'estimate' ? '≈ ' : ''}${p.watts.toFixed(1)} W` : '—';
+    $('#nas-w-src').textContent = p.source === 'plug' ? 'tomada inteligente' : `estimativa${p.error ? ' (tomada: ' + p.error + ')' : ''}`;
+    $('#nas-temp').innerHTML = snap.temp != null ? tempHtml(snap.temp) : '—';
+    $('#nas-fan').textContent = snap.fan != null ? `ventoinha ${snap.fan} RPM` : '';
+    $('#nas-net').innerHTML = snap.net ? `<span class="arrow dl">↓</span>${fmtBits(snap.net.rx)}` : '—';
+    $('#nas-net2').textContent = snap.net ? `↑ ${fmtBits(snap.net.tx)}` : '';
+    $('#nas-up').textContent = snap.uptime != null ? fmtUptime(snap.uptime) : '—';
+    $('#nas-load').textContent = snap.load && snap.load[0] != null ? `load ${snap.load.map(x => (x == null ? '—' : x.toFixed(2))).join(' / ')}` : '';
+    const vols = (snap.volumes || []).map(v => {
+      const pct = v.total ? ((v.used || 0) / v.total) * 100 : 0;
+      const col = pct >= 90 ? 'var(--bad)' : pct >= 75 ? 'var(--warn)' : 'linear-gradient(90deg,#00a888,#338ced)';
+      return `<div class="fs nas-vol"><div class="fs-top"><b>${esc(v.name)}</b><span>${esc([v.raid, v.fs].filter(Boolean).join(' · '))}</span></div>
+        <div class="bar"><i style="width:${pct}%;background:${col}"></i></div>
+        <div class="fs-nums"><span><b>${fmtBytes(v.used || 0, 1)}</b> de ${fmtBytes(v.total, 1)}</span><span><b>${pct.toFixed(0)}%</b> · livre ${fmtBytes(v.free || 0, 1)}</span></div></div>`;
+    }).join('');
+    const disks = (snap.disks || []).map((d, i) => `<span>HD${i + 1} ${esc(d.model || d.vendor)} ${d.capacity ? esc(d.capacity) : ''}${d.temp != null ? ` · <b>${Math.round(d.temp)}°C</b>` : ''}</span>`).join('');
+    $('#nas-vols').innerHTML = (vols || '<div class="muted small">Sem volumes reportados por SNMP</div>') + (disks ? `<div class="nas-disks">${disks}</div>` : '');
+  }
+
+  // settings modal
+  const NF = { enabled: '#nf-enabled', host: '#nf-host', community: '#nf-community', port: '#nf-port', name: '#nf-name', model: '#nf-model', bays: '#nf-bays', webUrl: '#nf-web', powerUrl: '#nf-plug', powerField: '#nf-field', powerBaseW: '#nf-base', powerDiskW: '#nf-disk' };
+  function nfRead() {
+    const o = {};
+    for (const [k, sel] of Object.entries(NF)) o[k] = sel === '#nf-enabled' ? $(sel).checked : $(sel).value;
+    return o;
+  }
+  async function openNasCfg() {
+    $('#nf-test').innerHTML = '';
+    try {
+      const c = await api('/api/nas/config');
+      for (const [k, sel] of Object.entries(NF)) { if (sel === '#nf-enabled') $(sel).checked = c.enabled || !c.host; else $(sel).value = c[k] ?? ''; }
+    } catch (e) { toast(e.message, 'err'); }
+    $('#nas-modal').classList.remove('hidden');
+    $('#nf-host').focus();
+  }
+  $('#nas-cfg').addEventListener('click', openNasCfg);
+  $('#nas-setup').addEventListener('click', openNasCfg);
+  $('#nf-close').addEventListener('click', () => $('#nas-modal').classList.add('hidden'));
+  $('#nas-modal').addEventListener('click', (e) => { if (e.target.id === 'nas-modal') $('#nas-modal').classList.add('hidden'); });
+  $('#nf-try').addEventListener('click', async () => {
+    const c = nfRead();
+    if (!c.host) return toast('Mete o IP da NAS', 'err');
+    const box = $('#nf-test');
+    box.innerHTML = '<span><span class="spin"></span> a testar…</span>';
+    try {
+      const r = await api('/api/nas/test', { method: 'POST', body: JSON.stringify(c) });
+      if (!r.ok) { box.innerHTML = `<span class="no">✕ ${esc(r.error)}</span>`; return; }
+      const L = { cpu: 'CPU', ram: 'RAM', dlink: 'MIB D-Link', temperature: 'Temperatura do sistema', volumes: 'Volumes', disks: 'Discos (temperatura)', plug: 'Tomada inteligente' };
+      box.innerHTML = `<span class="ok">✓ Ligado: ${esc(r.name || '')} ${esc((r.descr || '').slice(0, 80))}</span>`
+        + Object.entries(r.checks).map(([k, v]) => `<span class="${v ? 'ok' : 'no'}">${v ? '✓' : '✕'} ${L[k] || k}${k === 'plug' && v ? ` (${r.plugWatts} W)` : ''}${k === 'plug' && !v && r.plugError ? ` — ${esc(r.plugError)}` : ''}</span>`).join('');
+    } catch (e) { box.innerHTML = `<span class="no">✕ ${esc(e.message)}</span>`; }
+  });
+  $('#nf-save').addEventListener('click', async () => {
+    const c = nfRead();
+    if (c.enabled && !c.host) return toast('Mete o IP da NAS', 'err');
+    try {
+      await api('/api/nas/config', { method: 'PUT', body: JSON.stringify(c) });
+      toast('Definições da NAS guardadas', 'ok');
+      $('#nas-modal').classList.add('hidden');
+      state.nasRings = { cpu: [], mem: [], watts: [], temp: [] };
+    } catch (e) { toast(e.message, 'err'); }
+  });
+  $('#nas-img-empty').innerHTML = nasSvg(null, 4);
 
   // ---------------- boot ----------------
   setRange(state.range);
