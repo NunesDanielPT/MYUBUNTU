@@ -1043,7 +1043,7 @@
     try {
       const r = await api('/api/nas/test', { method: 'POST', body: JSON.stringify(c) });
       if (!r.ok) { box.innerHTML = `<span class="no">✕ ${esc(r.error)}</span>`; return; }
-      const L = { cpu: 'CPU', ram: 'RAM', dlink: 'MIB D-Link', temperature: `Temperatura do sistema${r.temp != null ? ` (${r.temp} °C)` : ''}`, fan: 'Ventoinha', volumes: `Volumes${r.volumesVia === 'mount' ? ' (pelas partilhas montadas no servidor)' : ''}`, plug: 'Tomada inteligente' };
+      const L = { cpu: 'CPU', ram: 'RAM', dlink: 'MIB D-Link', temperature: `Temperatura do sistema${r.temp != null ? ` (${r.temp} °C)` : ''}`, fan: 'Ventoinha', disks: 'Leitura dos discos (a cada 10 min)', volumes: `Volumes${r.volumesVia === 'mount' ? ' (pelas partilhas montadas no servidor)' : ''}`, plug: 'Tomada inteligente' };
       box.innerHTML = `<span class="ok">✓ Ligado por SNMP ${esc(r.version || '')}: ${esc(r.name || '')} ${esc((r.descr || '').slice(0, 80))}</span>`
         + Object.entries(r.checks).map(([k, v]) => `<span class="${v ? 'ok' : 'no'}">${v ? '✓' : '✕'} ${L[k] || k}${k === 'plug' && v ? ` (${r.plugWatts} W)` : ''}${k === 'plug' && !v && r.plugError ? ` — ${esc(r.plugError)}` : ''}</span>`).join('');
     } catch (e) { box.innerHTML = `<span class="no">✕ ${esc(e.message)}</span>`; }

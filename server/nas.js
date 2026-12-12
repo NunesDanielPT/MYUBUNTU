@@ -24,7 +24,7 @@ const DEFAULTS = {
   powerBaseW: 12,        // estimate: enclosure + board + fan
   powerDiskW: 5,         // estimate: per spinning disk
   webUrl: '',            // link to the NAS web UI
-  readTables: false,     // D-Link volume/disk tables — they freeze snmpd on some DNS-340L firmwares
+  readTables: true,      // D-Link disk table (slow: ~30 s). The volume table is never read: it freezes snmpd on the DNS-340L
 };
 
 let cfg = { ...DEFAULTS, ...loadJSON(FILE, {}) };
@@ -240,29 +240,20 @@ function findWatts(obj, path) {
 // ---------------- polling ----------------
 // D-Link tables (volumes / disks / UPS) are slow or hang on some firmwares: try them in the background
 // with a long timeout, at most every 10 minutes, never blocking the live poll.
-let tables = { volumes: [], disks: [], ups: [], tried: 0, ok: false, busy: false };
+let tables = { volumes: [], disks: [], ups: [], tried: Date.now() - 600000 + 20000, ok: false, busy: false };
 function loadTablesInBackground() {
   if (!cfg.readTables) return;
   if (tables.busy || Date.now() - tables.tried < 600000) return;
   tables.busy = true;
   tables.tried = Date.now();
-  const sess = snmp.createSession(cfg.host, cfg.community, { version: version || snmp.Version2c, port: cfg.port, timeout: 15000, retries: 0 });
+  const sess = snmp.createSession(cfg.host, cfg.community, { version: version || snmp.Version2c, port: cfg.port, timeout: 35000, retries: 0 });
   sess.on('error', () => {});
   (async () => {
-    const vrows = await nextWalk(`${DLINK}.9`, { max: 60, sess });
-    const drows = vrows.length ? await nextWalk(`${DLINK}.10`, { max: 60, sess }) : [];
-    const urows = drows.length ? await nextWalk(`${DLINK}.11`, { max: 30, sess }) : [];
-    const vols = table(vrows, `${DLINK}.9.1`);
+    // Only the disk table (.10). Never .9 (volumes): on the DNS-340L it hangs the agent until restart.
+    const drows = await nextWalk(`${DLINK}.10`, { max: 60, sess });
     const disks = table(drows, `${DLINK}.10.1`);
-    const ups = table(urows, `${DLINK}.11.1`);
-    tables.volumes = Object.values(vols).map(v => {
-      const total = parseSize(v[5]);
-      const free = parseSize(v[6]);
-      return { name: v[2] || 'Volume', fs: v[3] || '', raid: v[4] || '', total, free, used: total != null && free != null ? total - free : null, source: 'snmp' };
-    }).filter(v => v.total);
-    tables.disks = Object.values(disks).map(d => ({ vendor: d[2] || '', model: d[3] || '', serial: d[4] || '', temp: parseTempC(d[5]), capacity: d[6] || '' }));
-    tables.ups = Object.values(ups).map(u => ({ mode: u[2], product: u[4], charge: u[5], status: u[6] }));
-    tables.ok = vrows.length > 0;
+    const list = Object.values(disks).map(d => ({ vendor: d[2] || '', model: String(d[3] || '').replace(/^WDC\s+/, 'WD '), serial: d[4] || '', temp: parseTempC(d[5]), capacity: String(d[6] || '').replace(/\.$/, '') }));
+    if (list.length) { tables.disks = list; tables.ok = true; tables.at = Date.now(); }
   })().catch(() => {}).finally(() => { tables.busy = false; try { sess.close(); } catch (_) { /* ignore */ } });
 }
 
@@ -291,7 +282,6 @@ async function pollStatic() {
     tempRaw: sc[`${DLINK}.7.0`],
     fanRaw: sc[`${DLINK}.8.0`],
   };
-  loadTablesInBackground();
   if (!ifIndexes) {
     const ifs = await nextWalk(IF_DESCR, { max: 20 });
     ifIndexes = ifs.filter(r => /^(eth|egiga|bond|en)/i.test(String(r.value))).map(r => ({ idx: r.oid.slice(IF_DESCR.length + 1), name: r.value }));
@@ -299,12 +289,13 @@ async function pollStatic() {
 }
 
 async function poll() {
-  if (!cfg.enabled || !cfg.host || polling) return;
+  if (!cfg.enabled || !cfg.host || polling || tables.busy) return;
   polling = true;
   const t = Date.now();
   try {
     if (!session) await openSession();
     if (t - lastStatic > 30000) { lastStatic = t; await pollStatic(); }
+    loadTablesInBackground();
     const s = await getMap(O);
     if (s.sysUpTime == null && s.sysName == null) throw new Error('sem resposta SNMP (IP, community ou SNMP desligado?)');
 
@@ -400,7 +391,7 @@ function start() {
   snapshot = null;
   if (session) { try { session.close(); } catch (_) { /* ignore */ } session = null; }
   prevCpu = null; prevNet = null; ifIndexes = null; lastStatic = 0; version = null;
-  tables = { volumes: [], disks: [], ups: [], tried: 0, ok: false, busy: false };
+  tables = { volumes: [], disks: [], ups: [], tried: Date.now() - 600000 + 20000, ok: false, busy: false };
   if (cfg.enabled && cfg.host) { poll(); timer = setInterval(poll, POLL_MS); }
   else listeners.forEach(fn => fn(null));
 }
@@ -425,6 +416,7 @@ async function test(c) {
         temperature: parseTempC(r[`${DLINK}.7.0`]) != null,
         fan: r[`${DLINK}.8.0`] != null,
         volumes: mountVols > 0,
+        disks: !!c.readTables,
       },
       temp: parseTempC(r[`${DLINK}.7.0`]),
       volumesVia: mountVols ? 'mount' : null,
