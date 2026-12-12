@@ -66,7 +66,7 @@ const DLINK = '1.3.6.1.4.1.171.50.1.10.1.1'; // DNS-340L-MIB nasAgent
 
 // ---------------- SNMP helpers ----------------
 function makeSession(c, ver) {
-  const sess = snmp.createSession(c.host, c.community || 'public', { version: ver, port: Number(c.port) || 161, timeout: 2000, retries: 1 });
+  const sess = snmp.createSession(c.host, c.community || 'public', { version: ver, port: Number(c.port) || 161, timeout: 7000, retries: 0 });
   sess.on('error', () => { /* socket errors surface through requests */ });
   return sess;
 }
@@ -74,7 +74,8 @@ function makeSession(c, ver) {
 // Ask sysName with v2c, then v1. Returns the version that answered (or null).
 async function detectVersion(c) {
   for (const ver of [snmp.Version2c, snmp.Version1]) {
-    const sess = makeSession(c, ver);
+    const sess = snmp.createSession(c.host, c.community || 'public', { version: ver, port: Number(c.port) || 161, timeout: 4000, retries: 1 });
+    sess.on('error', () => {});
     const ok = await new Promise((res) => sess.get([O.sysName], (err, vbs) => res(!err && vbs && !snmp.isVarbindError(vbs[0]))));
     try { sess.close(); } catch (_) { /* ignore */ }
     if (ok) return ver;
@@ -119,11 +120,19 @@ async function get(oids, sess = session) {
   try {
     return await rawGet(sess, oids);
   } catch (e) {
-    if (!(e instanceof snmp.RequestFailedError)) throw e;
+    const timedOut = e instanceof snmp.RequestTimedOutError;
+    if (!(e instanceof snmp.RequestFailedError) && !(timedOut && oids.length > 1)) throw e;
+    // ask one by one; an OID that times out on its own is just reported as missing
     const out = {};
+    let answered = 0;
     for (const o of oids) {
-      try { Object.assign(out, await rawGet(sess, [o])); } catch (e2) { if (!(e2 instanceof snmp.RequestFailedError)) throw e2; out[o] = null; }
+      try { Object.assign(out, await rawGet(sess, [o])); answered++; }
+      catch (e2) {
+        if (!(e2 instanceof snmp.RequestFailedError) && !(e2 instanceof snmp.RequestTimedOutError)) throw e2;
+        out[o] = null;
+      }
     }
+    if (!answered && timedOut) throw e;
     return out;
   }
 }
@@ -274,7 +283,8 @@ function volumesFromMounts() {
 }
 
 async function pollStatic() {
-  const sc = await get([`${DLINK}.2.0`, `${DLINK}.3.0`, `${DLINK}.7.0`, `${DLINK}.8.0`]);
+  const sc = await get([`${DLINK}.2.0`, `${DLINK}.3.0`, `${DLINK}.7.0`, `${DLINK}.8.0`]).catch(() => ({}));
+  if (sc[`${DLINK}.7.0`] == null && staticInfo.tempRaw != null) sc[`${DLINK}.7.0`] = staticInfo.tempRaw; // keep last value on a slow reply
   staticInfo = {
     dlink: sc[`${DLINK}.7.0`] != null || sc[`${DLINK}.3.0`] != null,
     firmware: sc[`${DLINK}.2.0`],
@@ -403,7 +413,7 @@ async function test(c) {
   if (!ver) return { ok: false, error: `Sem resposta SNMP de ${c.host}:${c.port} (tentei v2c e v1). Confirma o IP, a community e se o SNMP está ligado e aplicado na NAS.` };
   const s = makeSession(c, ver);
   try {
-    const r = await get([O.sysDescr, O.sysName, O.cpuIdle, O.ssCpuIdle, O.memTotal, `${DLINK}.3.0`, `${DLINK}.7.0`, `${DLINK}.8.0`], s);
+    const r = { ...(await get([O.sysDescr, O.sysName, O.cpuIdle, O.ssCpuIdle, O.memTotal], s)), ...(await get([`${DLINK}.3.0`, `${DLINK}.7.0`, `${DLINK}.8.0`], s).catch(() => ({}))) };
     const hrp = r[O.cpuIdle] == null && r[O.ssCpuIdle] == null ? await nextWalk(HR_PROC_LOAD, { max: 8, sess: s }) : [];
     const vrow = []; // never probe the D-Link tables here: they can freeze the NAS's SNMP agent
     const mountVols = hostMounts.filter(f => f.network && String(f.dev).includes(c.host)).length;
