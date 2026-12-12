@@ -10,7 +10,7 @@ const sys = require('./sysstore');
 const nas = require('./nas');
 const portainer = require('./portainer');
 const speedtest = require('./speedtest');
-const { ensureDataDir } = require('./util');
+const { ensureDataDir, loadJSON, saveJSON, DATA_DIR } = require('./util');
 
 const PORT = Number(process.env.PORT || 8080);
 const PUBLIC = path.join(__dirname, '..', 'public');
@@ -18,6 +18,13 @@ const USER = process.env.DASH_USER || '';
 const PASS = process.env.DASH_PASSWORD || '';
 
 ensureDataDir();
+
+// Is /data a real mount (bind/volume)? If not, history is lost when the container is re-created.
+let dataPersistent = true;
+try {
+  const mi = fs.readFileSync('/proc/self/mountinfo', 'utf8');
+  dataPersistent = mi.split('\n').some(l => l.split(' ')[4] === DATA_DIR);
+} catch (_) { /* not linux */ }
 
 // ---------------- sampling loop ----------------
 let info = null;
@@ -54,17 +61,32 @@ async function tick() {
   }
 }
 
+function saveRings() {
+  saveJSON('rings.json', { t: Date.now(), net: net.live(), power: powerRing, cpu: cpuRing, mem: memRing, temp: tempRing, nas: nas.rings() });
+}
+function restoreRings() {
+  const r = loadJSON('rings.json', null);
+  if (!r || Date.now() - r.t > 15 * 60e3) return; // too old to be "live"
+  net.restoreLive(r.net);
+  for (const [ring, src] of [[powerRing, r.power], [cpuRing, r.cpu], [memRing, r.mem], [tempRing, r.temp]]) if (Array.isArray(src)) ring.push(...src.slice(-300));
+  nas.restoreRings(r.nas);
+}
+function persistAll() { net.persist(); sys.persist(); nas.persist(); saveRings(); }
+
 (async () => {
+  restoreRings();
   info = await metrics.systemInfo();
+  info.dataPersistent = dataPersistent;
+  console.log(`[myubuntu] data dir ${DATA_DIR} ${dataPersistent ? 'is persistent' : 'is NOT a mount — history will be lost on update!'}`);
   console.log(`[myubuntu] host=${info.hostname} proc=${metrics.PROC} sys=${metrics.SYS} root=${metrics.ROOT} net=${info.netScope}`);
   await tick();
   setInterval(tick, 1000);
-  setInterval(() => { net.persist(); sys.persist(); nas.persist(); }, 30000);
+  setInterval(persistAll, 30000);
   nas.onUpdate((snap) => broadcast('nas', snap));
   nas.start();
 })();
 
-function shutdown() { net.persist(); sys.persist(); nas.persist(); process.exit(0); }
+function shutdown() { try { persistAll(); } finally { process.exit(0); } }
 process.on('SIGTERM', shutdown);
 process.on('SIGINT', shutdown);
 

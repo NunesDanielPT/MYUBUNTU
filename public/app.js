@@ -115,6 +115,7 @@
     if (m && m.cpu) chips.push(`Load <b>${m.cpu.load[0].toFixed(2)}</b>`);
     if (m && m.mem) chips.push(`RAM <b>${fmtBin(m.mem.total, 0)}</b>`);
     if (m && m.cpu && m.cpu.cores.length) chips.push(`<b>${m.cpu.cores.length}</b> threads`);
+    if (i.dataPersistent === false) chips.push(`<span style="color:var(--bad)" title="/data não está montado num volume — o histórico perde-se ao atualizar">⚠ histórico não persistente</span>`);
     if (i.netScope && i.netScope !== 'host') chips.push(`<span style="color:var(--warn)">rede: só container</span>`);
     $('#chips').innerHTML = chips.map(c => `<span class="chip">${c}</span>`).join('');
   }

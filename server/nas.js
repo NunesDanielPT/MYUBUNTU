@@ -459,6 +459,7 @@ module.exports = {
   config: () => cfg,
   snapshot: () => snapshot,
   rings: () => rings,
+  restoreRings: (r) => { if (r) for (const k of Object.keys(rings)) if (Array.isArray(r[k])) rings[k].push(...r[k].slice(-RING)); },
   history: (r) => store.history(r),
   persist: () => store.persist(),
   onUpdate: (fn) => listeners.push(fn),

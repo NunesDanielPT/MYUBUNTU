@@ -111,4 +111,6 @@ function history(range) {
   return { unit: 'day', points: out };
 }
 
-module.exports = { addSample, persist, today, history, live: () => live, since: () => db.since };
+function restoreLive(arr) { if (Array.isArray(arr)) { live.length = 0; live.push(...arr.slice(-300)); } }
+
+module.exports = { addSample, persist, today, history, live: () => live, restoreLive, since: () => db.since };

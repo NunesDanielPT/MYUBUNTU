@@ -27,7 +27,8 @@ services:
       - /proc:/host/proc:ro
       - /sys:/host/sys:ro
       - /:/hostfs:ro,rslave
-      - myubuntu_data:/data
+      # History & settings live in a folder on the server, so updates / re-pulls / stack re-creation never lose them
+      - ${DATA_PATH:-/opt/myubuntu/data}:/data
     networks:
       - networksv2026
 
@@ -35,5 +36,3 @@ networks:
   networksv2026:
     external: true
 
-volumes:
-  myubuntu_data:

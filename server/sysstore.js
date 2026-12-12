@@ -54,7 +54,7 @@ function persist() {
   while (hk.length > HOURS_KEEP) delete db.hours[hk.shift()];
   const dk = Object.keys(db.days).sort();
   while (dk.length > DAYS_KEEP) delete db.days[dk.shift()];
-  saveJSON(FILE, db);
+  saveJSON(FILE, curMinute ? { ...db, minutes: [...db.minutes, curMinute].slice(-1440) } : db);
 }
 
 // merge several raw buckets into one {key: {avg,max,min}, wh}

@@ -93,6 +93,7 @@ docker compose up -d --build
 | `HOST_IP` | `192.168.0.221` | Shown in the header, used for container port links. |
 | `DASH_USER` / `DASH_PASSWORD` | empty | Enables HTTP basic auth. **Strongly recommended.** |
 | `NET_IFACES` | auto | Comma-separated interfaces to count, e.g. `enp0s25,wlp3s0`. By default all physical NICs are counted (lo, docker, veth, br-, wg, tailscale… are ignored). |
+| `DATA_PATH` | `/opt/myubuntu/data` | Folder on the server where history and settings are stored (bind-mounted to `/data`). Survives updates, re-pulls and stack re-creation. |
 | `TZ` | `Europe/Lisbon` | Used for day boundaries in the history. |
 | `SPEEDTEST_ENGINE` | `auto` | `auto` = Ookla (2 tries) then Cloudflare fallback · `ookla` · `cloudflare` (no Ookla at all). |
 
@@ -137,7 +138,8 @@ flowchart LR
   `/host/proc/1/net/dev` (the host network namespace), so `network_mode: host` is **not** needed.
 - **Sampling** runs every second. Network totals/peaks are kept per hour (72 h) and per day (800 days);
   CPU / RAM / watts / temperature are kept per minute (24 h), per hour (120 days) and per day (800 days).
-  Everything is flushed to the `/data` volume every 30 s.
+  Everything (including the live 5-min rings) is flushed to `/data` every 30 s and on shutdown, and restored on start —
+  so updating the image keeps all history. The header shows **⚠ histórico não persistente** if `/data` is not mounted.
 - **Power** uses Intel RAPL energy counters. RAPL measures the CPU/SoC, not the wall socket — the `psys`
   domain (Skylake and newer) is the closest to whole-platform power.
 - **Live updates** are pushed with Server-Sent Events — no polling, no websockets library.
