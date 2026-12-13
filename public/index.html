@@ -13,18 +13,20 @@
   <header class="top">
     <div class="brand">
       <div class="logo"><span></span></div>
-      <div>
-        <h1 id="hostname">—</h1>
+      <div class="node-switch">
+        <button class="node-btn" id="node-btn" title="Mudar de máquina"><h1 id="hostname">—</h1><span class="caret">▾</span></button>
         <div class="sub" id="hostsub">a ligar…</div>
+        <div class="node-menu hidden" id="node-menu"></div>
       </div>
     </div>
     <div class="chips" id="chips"></div>
     <div class="conn" id="conn"><i></i><span>offline</span></div>
+    <button class="btn icon" id="settings-btn" title="Definições">⚙</button>
   </header>
 
   <main>
     <!-- KPIs -->
-    <section class="kpis">
+    <section class="kpis" data-mod="net">
       <div class="card kpi">
         <div class="kpi-label"><span class="dot dl"></span>Download hoje</div>
         <div class="kpi-value" id="k-dl">—</div>
@@ -51,7 +53,7 @@
     </section>
 
     <!-- Network -->
-    <section class="card net">
+    <section class="card net" data-mod="net">
       <div class="card-head">
         <h2>Tráfego de rede</h2>
         <div class="tabs" id="range-tabs">
@@ -72,7 +74,7 @@
 
     <!-- System -->
     <section class="sys">
-      <div class="card gauge-card">
+      <div class="card gauge-card" data-mod="cpu">
         <div class="card-head"><h2>CPU</h2><div class="head-actions"><span class="muted" id="cpu-model"></span><button class="btn xp-btn" data-xp="cpu" title="Ver histórico">⤢ Histórico</button></div></div>
         <div class="gauge-row">
           <div class="ring" id="ring-cpu"></div>
@@ -86,7 +88,7 @@
         <canvas class="spark tall" id="spark-cpu"></canvas>
       </div>
 
-      <div class="card gauge-card">
+      <div class="card gauge-card" data-mod="mem">
         <div class="card-head"><h2>Memória RAM</h2><div class="head-actions"><span class="muted" id="mem-total"></span><button class="btn xp-btn" data-xp="mem" title="Ver histórico">⤢ Histórico</button></div></div>
         <div class="gauge-row">
           <div class="ring" id="ring-mem"></div>
@@ -100,7 +102,7 @@
         <canvas class="spark tall" id="spark-mem"></canvas>
       </div>
 
-      <div class="card gauge-card power">
+      <div class="card gauge-card power" data-mod="power">
         <div class="card-head"><h2>Energia</h2><div class="head-actions"><span class="muted" id="pw-src"></span><button class="btn xp-btn" data-xp="power" title="Ver histórico">⤢ Histórico</button></div></div>
         <div class="watts"><b id="pw-now">—</b><span>W</span></div>
         <div class="pw-stats">
@@ -112,10 +114,24 @@
         <canvas class="spark tall" id="spark-pw"></canvas>
         <div class="fans" id="fans"></div>
       </div>
+      <div class="card gauge-card mod-off" data-mod="gpu" id="gpu-card">
+        <div class="card-head"><h2>GPU</h2><div class="head-actions"><span class="muted" id="gpu-name"></span><button class="btn xp-btn" data-xp="gpu" title="Ver histórico">⤢ Histórico</button></div></div>
+        <div class="gauge-row">
+          <div class="ring" id="ring-gpu"></div>
+          <div class="gauge-side">
+            <div class="stat"><span>Frequência</span><b id="gpu-freq">—</b></div>
+            <div class="stat"><span>Temperatura</span><b id="gpu-temp">—</b></div>
+            <div class="stat"><span>Energia</span><b id="gpu-w">—</b></div>
+          </div>
+        </div>
+        <div class="bar-line hidden" id="gpu-vram-line"><span>VRAM</span><div class="bar"><i id="gpu-vram-bar" style="background:var(--dl)"></i></div><b id="gpu-vram">—</b></div>
+        <div class="gpu-more muted small" id="gpu-more"></div>
+        <canvas class="spark tall" id="spark-gpu"></canvas>
+      </div>
     </section>
 
     <!-- NAS -->
-    <section class="card nas-card" id="nas-card">
+    <section class="card nas-card" id="nas-card" data-mod="nas">
       <div class="card-head">
         <h2 id="nas-title">NAS</h2>
         <div class="head-actions">
@@ -149,15 +165,24 @@
       <div class="nas-err hidden" id="nas-err"></div>
     </section>
 
+    <!-- Smart plugs -->
+    <section class="card" data-mod="plugs" id="plugs-card">
+      <div class="card-head">
+        <h2>Tomadas inteligentes</h2>
+        <div class="head-actions"><span class="muted" id="plugs-total"></span><button class="btn" id="plugs-add">+ Adicionar tomada</button></div>
+      </div>
+      <div class="plugs" id="plugs"><div class="empty">Ainda não há tomadas. Adiciona uma Shelly ou Tasmota para veres o consumo real de cada aparelho.</div></div>
+    </section>
+
     <!-- Disks -->
-    <section class="card">
+    <section class="card" data-mod="disks">
       <div class="card-head"><h2>Discos</h2><span class="muted">uso e atividade em tempo real</span></div>
       <div class="disks" id="fs-list"></div>
       <div class="dio" id="dio-list"></div>
     </section>
 
     <!-- Stacks -->
-    <section class="card">
+    <section class="card" data-mod="stacks">
       <div class="card-head">
         <h2>Stacks &amp; Containers</h2>
         <div class="head-actions">
@@ -169,7 +194,7 @@
     </section>
 
     <!-- Speedtest -->
-    <section class="card speed">
+    <section class="card speed" data-mod="speedtest">
       <div class="card-head"><h2>Speedtest</h2><span class="muted" id="st-status"></span></div>
       <div class="speed-grid">
         <div class="speed-gauge">
@@ -272,6 +297,54 @@
     </div>
   </div>
 
+  <!-- Settings -->
+  <div class="modal hidden" id="set-modal">
+    <div class="modal-box set-box">
+      <div class="drawer-head">
+        <div><div class="muted small" id="set-node">este servidor</div><h2>Definições</h2></div>
+        <button class="btn ghost" id="set-close">✕</button>
+      </div>
+      <div class="tabs set-tabs" id="set-tabs">
+        <button data-t="mods" class="on">Módulos</button>
+        <button data-t="machines">Máquinas</button>
+        <button data-t="plugs">Tomadas</button>
+      </div>
+      <div class="set-body" id="set-mods">
+        <p class="muted small">Escolhe o que aparece no painel desta máquina. Cada máquina tem as suas escolhas.</p>
+        <div class="mods" id="mods"></div>
+      </div>
+      <div class="set-body hidden" id="set-machines">
+        <p class="muted small">Cada máquina corre o seu próprio MYUBUNTU (o mesmo container). Aqui só os juntas: depois mudas de máquina clicando no nome no topo.</p>
+        <div class="mach-list" id="mach-list"></div>
+        <h3>Adicionar máquina</h3>
+        <div class="nf-grid">
+          <label>Nome<input class="input" id="mf-name" placeholder="MARS"></label>
+          <label class="wide">Endereço do MYUBUNTU dela<input class="input" id="mf-url" placeholder="192.168.1.110:8088"></label>
+          <label>Utilizador (se tiver)<input class="input" id="mf-user" placeholder="DASH_USER"></label>
+          <label>Password (se tiver)<input class="input" id="mf-pass" type="password" placeholder="DASH_PASSWORD"></label>
+        </div>
+        <div class="nf-test" id="mf-test"></div>
+        <div class="ed-actions"><button class="btn" id="mf-try">🔌 Testar</button><button class="btn primary" id="mf-add">Adicionar</button></div>
+      </div>
+      <div class="set-body hidden" id="set-plugs">
+        <p class="muted small">Tomadas Shelly (Gen1 e Gen2/Plus/Pro) e Tasmota são detetadas sozinhas — basta o IP. As tomadas ficam associadas à máquina que estás a ver.</p>
+        <div class="mach-list" id="plug-list"></div>
+        <h3>Adicionar tomada</h3>
+        <div class="nf-grid">
+          <label>Nome<input class="input" id="pf-name" placeholder="Servidor, TV, Frigorífico…"></label>
+          <label>IP / endereço<input class="input" id="pf-host" placeholder="192.168.0.60"></label>
+          <label>Tipo<select class="input" id="pf-type"><option value="auto">Detetar automaticamente</option></select></label>
+          <label>Canal (tomadas com vários relés)<input class="input" id="pf-channel" type="number" min="0" value="0"></label>
+          <label>Utilizador (se tiver)<input class="input" id="pf-user"></label>
+          <label>Password (se tiver)<input class="input" id="pf-pass" type="password"></label>
+          <label class="wide">Campo JSON (só para "Outro")<input class="input" id="pf-field" placeholder="ex.: meters.0.power"></label>
+        </div>
+        <div class="nf-test" id="pf-test"></div>
+        <div class="ed-actions"><button class="btn primary" id="pf-add">Detetar &amp; adicionar</button></div>
+      </div>
+    </div>
+  </div>
+
   <!-- NAS settings -->
   <div class="modal hidden" id="nas-modal">
     <div class="modal-box nas-form">
@@ -292,7 +365,8 @@
         <h3>Energia</h3>
         <p class="muted small">A NAS não mede o próprio consumo. Sem tomada inteligente, o valor é uma <b>estimativa</b>: base + W por disco + carga do CPU. Com uma tomada Shelly/Tasmota mete o URL dela e vês os watts reais.</p>
         <div class="nf-grid">
-          <label class="wide">URL da tomada inteligente (opcional)<input class="input" id="nf-plug" placeholder="http://192.168.0.60/rpc/Switch.GetStatus?id=0"></label>
+          <label class="wide">Tomada inteligente da NAS<select class="input" id="nf-plugid"><option value="">— nenhuma (usar URL ou estimativa) —</option></select></label>
+          <label class="wide">…ou URL de uma tomada (opcional)<input class="input" id="nf-plug" placeholder="http://192.168.0.60/rpc/Switch.GetStatus?id=0"></label>
           <label>Campo JSON (opcional)<input class="input" id="nf-field" placeholder="auto (apower / Power)"></label>
           <label>Estimativa: base (W)<input class="input" id="nf-base" type="number" step="0.5"></label>
           <label>Estimativa: por disco (W)<input class="input" id="nf-disk" type="number" step="0.5"></label>

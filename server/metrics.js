@@ -314,4 +314,94 @@ async function readSensors() {
   return { temps, fans, cpuTemp };
 }
 
-module.exports = { PROC, SYS, ROOT, readNet, systemInfo, readCpu, readMem, readDiskIO, readFilesystems, readPower, readSensors, netScope: () => netScope };
+
+// ---------- GPU ----------
+// Intel iGPU: busy% from RC6 residency (time the GPU spends idle), frequency, power from RAPL "uncore".
+// AMD: gpu_busy_percent, VRAM, hwmon power/temperature. NVIDIA: nvidia-smi when the NVIDIA runtime exposes it.
+const { execFile } = require('child_process');
+const VENDORS = { '0x8086': 'Intel', '0x1002': 'AMD', '0x10de': 'NVIDIA' };
+let gpuCards = null;
+const prevRc6 = {};
+let nvidiaOk = null;
+
+async function firstNum(paths) { for (const p of paths) { const v = await readNum(p); if (v != null) return v; } return null; }
+
+async function discoverGpus() {
+  const base = path.join(SYS, 'class/drm');
+  const out = [];
+  let entries = [];
+  try { entries = await fsp.readdir(base); } catch (_) { return out; }
+  for (const e of entries) {
+    if (!/^card\d+$/.test(e)) continue;
+    const dir = path.join(base, e);
+    const vendorId = ((await read(path.join(dir, 'device/vendor'))) || '').trim();
+    let driver = '';
+    try { driver = path.basename(await fsp.realpath(path.join(dir, 'device/driver'))); } catch (_) { /* none */ }
+    const vendor = VENDORS[vendorId] || driver || 'GPU';
+    const uevent = (await read(path.join(dir, 'device/uevent'))) || '';
+    const pci = (uevent.match(/PCI_SLOT_NAME=(.*)/) || [])[1] || '';
+    let hwmon = null;
+    try { const h = await fsp.readdir(path.join(dir, 'device/hwmon')); if (h[0]) hwmon = path.join(dir, 'device/hwmon', h[0]); } catch (_) { /* none */ }
+    out.push({ id: e, dir, vendor, driver, pci, hwmon });
+  }
+  return out;
+}
+
+function nvidiaSmi() {
+  return new Promise((resolve) => {
+    if (nvidiaOk === false) return resolve([]);
+    execFile('nvidia-smi', ['--query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,clocks.gr,clocks.max.gr', '--format=csv,noheader,nounits'], { timeout: 4000 }, (err, stdout) => {
+      if (err) { nvidiaOk = false; return resolve([]); }
+      nvidiaOk = true;
+      const num = (x) => { const n = Number(String(x).trim()); return Number.isFinite(n) ? n : null; };
+      resolve(stdout.trim().split('\n').filter(Boolean).map((l, i) => {
+        const f = l.split(',');
+        return { id: `nvidia${i}`, vendor: 'NVIDIA', name: f[0].trim(), busy: num(f[1]), vramUsed: num(f[2]) * 1048576, vramTotal: num(f[3]) * 1048576, temp: num(f[4]), watts: num(f[5]), freq: num(f[6]), freqMax: num(f[7]) };
+      }));
+    });
+  });
+}
+
+async function readGpu(power) {
+  if (gpuCards === null) gpuCards = await discoverGpus();
+  const out = [];
+  const now = Date.now();
+  for (const g of gpuCards) {
+    const d = g.dir;
+    const item = { id: g.id, vendor: g.vendor, driver: g.driver, name: `${g.vendor} ${g.driver === 'i915' || g.driver === 'xe' ? 'iGPU' : 'GPU'}`.trim(), busy: null, freq: null, freqMax: null, temp: null, watts: null, vramUsed: null, vramTotal: null };
+    if (g.driver === 'i915' || g.driver === 'xe' || g.vendor === 'Intel') {
+      item.freq = await firstNum([path.join(d, 'gt_act_freq_mhz'), path.join(d, 'gt/gt0/rps_act_freq_mhz'), path.join(d, 'gt_cur_freq_mhz'), path.join(d, 'gt/gt0/rps_cur_freq_mhz'), path.join(d, 'device/tile0/gt0/freq0/act_freq')]);
+      item.freqMax = await firstNum([path.join(d, 'gt_RP0_freq_mhz'), path.join(d, 'gt/gt0/rps_RP0_freq_mhz'), path.join(d, 'gt_max_freq_mhz'), path.join(d, 'device/tile0/gt0/freq0/rp0_freq')]);
+      const rc6 = await firstNum([path.join(d, 'gt/gt0/rc6_residency_ms'), path.join(d, 'power/rc6_residency_ms'), path.join(d, 'device/tile0/gt0/gtidle/idle_residency_ms')]);
+      if (rc6 != null) {
+        const p = prevRc6[g.id];
+        if (p && now > p.t) item.busy = Math.max(0, Math.min(100, (1 - (rc6 - p.rc6) / (now - p.t)) * 100));
+        prevRc6[g.id] = { rc6, t: now };
+      } else if (item.freq != null && item.freqMax) {
+        item.busy = null; // no residency counter: only frequency is shown
+      }
+      const uncore = power && (power.domains || []).find(x => x.name === 'uncore');
+      if (uncore) item.watts = uncore.watts;
+    }
+    if (g.vendor === 'AMD' || g.driver === 'amdgpu' || g.driver === 'radeon') {
+      item.busy = await readNum(path.join(d, 'device/gpu_busy_percent'));
+      item.vramUsed = await readNum(path.join(d, 'device/mem_info_vram_used'));
+      item.vramTotal = await readNum(path.join(d, 'device/mem_info_vram_total'));
+      const sclk = (await read(path.join(d, 'device/pp_dpm_sclk'))) || '';
+      const cur = sclk.split('\n').find(l => l.includes('*'));
+      if (cur) item.freq = Number((cur.match(/(\d+)\s*Mhz/i) || [])[1]) || null;
+    }
+    if (g.hwmon) {
+      const t = await readNum(path.join(g.hwmon, 'temp1_input'));
+      if (t != null) item.temp = t / 1000;
+      const pw = await firstNum([path.join(g.hwmon, 'power1_average'), path.join(g.hwmon, 'power1_input')]);
+      if (pw != null) item.watts = pw / 1e6;
+    }
+    if (g.vendor === 'NVIDIA') continue; // handled by nvidia-smi below
+    out.push(item);
+  }
+  out.push(...(await nvidiaSmi()));
+  return out;
+}
+
+module.exports = { readGpu, PROC, SYS, ROOT, readNet, systemInfo, readCpu, readMem, readDiskIO, readFilesystems, readPower, readSensors, netScope: () => netScope };

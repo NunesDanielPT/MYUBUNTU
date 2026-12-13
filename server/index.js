@@ -8,6 +8,8 @@ const metrics = require('./metrics');
 const net = require('./netstore');
 const sys = require('./sysstore');
 const nas = require('./nas');
+const plugs = require('./plugs');
+const machines = require('./machines');
 const portainer = require('./portainer');
 const speedtest = require('./speedtest');
 const { ensureDataDir, loadJSON, saveJSON, DATA_DIR } = require('./util');
@@ -33,6 +35,7 @@ const powerRing = [];
 const cpuRing = [];
 const memRing = [];
 const tempRing = [];
+const gpuRing = [];
 const clients = new Set();
 
 function broadcast(event, data) {
@@ -46,15 +49,17 @@ async function tick() {
       metrics.readNet(), metrics.readCpu(), metrics.readMem(), metrics.readDiskIO(),
       metrics.readFilesystems(), metrics.readPower(), metrics.readSensors(),
     ]);
+    const gpu = await metrics.readGpu(power).catch(() => []);
     net.addSample(netc);
     nas.setHostFilesystems(fsys);
     if (info) info.netIfaces = Object.keys(netc.ifaces);
     if (power.watts != null) { powerRing.push({ t: Date.now(), w: power.watts }); while (powerRing.length > 300) powerRing.shift(); }
-    sys.add({ cpu: cpu ? cpu.total : null, mem: mem && mem.total ? (mem.used / mem.total) * 100 : null, watts: power.watts, temp: sensors.cpuTemp });
+    sys.add({ gpu: gpu.length && gpu[0].busy != null ? gpu[0].busy : null, cpu: cpu ? cpu.total : null, mem: mem && mem.total ? (mem.used / mem.total) * 100 : null, watts: power.watts, temp: sensors.cpuTemp });
     if (cpu) { cpuRing.push(cpu.total); while (cpuRing.length > 300) cpuRing.shift(); }
     if (mem && mem.total) { memRing.push((mem.used / mem.total) * 100); while (memRing.length > 300) memRing.shift(); }
+    if (gpu.length && gpu[0].busy != null) { gpuRing.push(gpu[0].busy); while (gpuRing.length > 300) gpuRing.shift(); }
     if (sensors.cpuTemp != null) { tempRing.push(sensors.cpuTemp); while (tempRing.length > 300) tempRing.shift(); }
-    snapshot = { t: Date.now(), cpu, mem, disks, fs: fsys, power, sensors, net: net.today(), speedtestRunning: speedtest.isRunning() };
+    snapshot = { t: Date.now(), gpu, cpu, mem, disks, fs: fsys, power, sensors, net: net.today(), speedtestRunning: speedtest.isRunning() };
     if (clients.size) broadcast('metrics', snapshot);
   } catch (e) {
     console.error('[tick]', e.message);
@@ -62,16 +67,17 @@ async function tick() {
 }
 
 function saveRings() {
-  saveJSON('rings.json', { t: Date.now(), net: net.live(), power: powerRing, cpu: cpuRing, mem: memRing, temp: tempRing, nas: nas.rings() });
+  saveJSON('rings.json', { t: Date.now(), net: net.live(), power: powerRing, cpu: cpuRing, mem: memRing, temp: tempRing, gpu: gpuRing, nas: nas.rings(), plugs: plugs.rings() });
 }
 function restoreRings() {
   const r = loadJSON('rings.json', null);
   if (!r || Date.now() - r.t > 15 * 60e3) return; // too old to be "live"
   net.restoreLive(r.net);
-  for (const [ring, src] of [[powerRing, r.power], [cpuRing, r.cpu], [memRing, r.mem], [tempRing, r.temp]]) if (Array.isArray(src)) ring.push(...src.slice(-300));
+  for (const [ring, src] of [[powerRing, r.power], [cpuRing, r.cpu], [memRing, r.mem], [tempRing, r.temp], [gpuRing, r.gpu]]) if (Array.isArray(src)) ring.push(...src.slice(-300));
   nas.restoreRings(r.nas);
+  plugs.restoreRings(r.plugs);
 }
-function persistAll() { net.persist(); sys.persist(); nas.persist(); saveRings(); }
+function persistAll() { net.persist(); sys.persist(); nas.persist(); plugs.persist(); saveRings(); }
 
 (async () => {
   restoreRings();
@@ -84,6 +90,8 @@ function persistAll() { net.persist(); sys.persist(); nas.persist(); saveRings()
   setInterval(persistAll, 30000);
   nas.onUpdate((snap) => broadcast('nas', snap));
   nas.start();
+  plugs.onUpdate((l) => broadcast('plugs', l));
+  plugs.start();
 })();
 
 function shutdown() { try { persistAll(); } finally { process.exit(0); } }
@@ -153,7 +161,7 @@ const server = http.createServer(async (req, res) => {
     // ---- live stream (SSE)
     if (p === '/api/stream') {
       res.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive', 'X-Accel-Buffering': 'no' });
-      res.write(`event: hello\ndata: ${JSON.stringify({ info, live: net.live(), power: powerRing, cpu: cpuRing, mem: memRing, temp: tempRing, nas: { snapshot: nas.snapshot(), rings: nas.rings(), enabled: nas.config().enabled && !!nas.config().host } })}\n\n`);
+      res.write(`event: hello\ndata: ${JSON.stringify({ info, live: net.live(), power: powerRing, cpu: cpuRing, mem: memRing, temp: tempRing, gpu: gpuRing, plugs: plugs.list(), plugRings: plugs.rings(), nas: { snapshot: nas.snapshot(), rings: nas.rings(), enabled: nas.config().enabled && !!nas.config().host } })}\n\n`);
       if (snapshot.t) res.write(`event: metrics\ndata: ${JSON.stringify(snapshot)}\n\n`);
       clients.add(res);
       const ka = setInterval(() => res.write(': ka\n\n'), 20000);
@@ -164,6 +172,34 @@ const server = http.createServer(async (req, res) => {
     if (p === '/api/info' && m === 'GET') return send(res, 200, { info, snapshot });
     if (p === '/api/net/history' && m === 'GET') return send(res, 200, net.history(url.searchParams.get('range') || '30'));
     if (p === '/api/sys/history' && m === 'GET') return send(res, 200, sys.history(url.searchParams.get('range') || 'today'));
+    // ---- multi-machine proxy: /node/<id>/... -> that machine's MYUBUNTU
+    let mm;
+    if ((mm = req.url.match(/^\/node\/([0-9a-f]+)(\/.*)$/))) return machines.proxy(mm[1], mm[2], req, res);
+
+    // ---- machines (central only)
+    if (p === '/api/machines' && m === 'GET') return send(res, 200, machines.list());
+    if (p === '/api/machines' && m === 'POST') return send(res, 200, await machines.add(await readBody(req)));
+    if (p === '/api/machines/test' && m === 'POST') return send(res, 200, await machines.test(await readBody(req)));
+    if ((mm = p.match(/^\/api\/machines\/([0-9a-f]+)$/))) {
+      if (m === 'PUT') return send(res, 200, machines.update(mm[1], await readBody(req)));
+      if (m === 'DELETE') { machines.remove(mm[1]); return send(res, 200, { ok: true }); }
+    }
+
+    // ---- UI settings (which modules are visible), per machine (central only)
+    if (p === '/api/ui' && m === 'GET') return send(res, 200, loadJSON('ui.json', {}));
+    if (p === '/api/ui' && m === 'PUT') { const b = await readBody(req); const cur = loadJSON('ui.json', {}); cur[String(b.node || 'local')] = b.settings || {}; saveJSON('ui.json', cur); return send(res, 200, cur); }
+
+    // ---- smart plugs
+    if (p === '/api/plugs' && m === 'GET') return send(res, 200, { plugs: plugs.list(), types: plugs.types() });
+    if (p === '/api/plugs' && m === 'POST') return send(res, 200, await plugs.add(await readBody(req)));
+    if (p === '/api/plugs/detect' && m === 'POST') { const b = await readBody(req); return send(res, 200, (await plugs.detect(b.host, b)) || { type: null }); }
+    if ((mm = p.match(/^\/api\/plugs\/([0-9a-f]+)\/toggle$/)) && m === 'POST') { const b = await readBody(req); return send(res, 200, await plugs.toggle(mm[1], b.on)); }
+    if ((mm = p.match(/^\/api\/plugs\/([0-9a-f]+)\/history$/)) && m === 'GET') return send(res, 200, plugs.history(mm[1], url.searchParams.get('range') || 'today'));
+    if ((mm = p.match(/^\/api\/plugs\/([0-9a-f]+)$/))) {
+      if (m === 'PUT') return send(res, 200, plugs.update(mm[1], await readBody(req)));
+      if (m === 'DELETE') { plugs.remove(mm[1]); return send(res, 200, { ok: true }); }
+    }
+
     if (p === '/api/nas/history' && m === 'GET') return send(res, 200, nas.history(url.searchParams.get('range') || 'today'));
     if (p === '/api/nas/config' && m === 'GET') return send(res, 200, nas.config());
     if (p === '/api/nas/config' && m === 'PUT') { const b = await readBody(req); return send(res, 200, nas.saveConfig(b)); }

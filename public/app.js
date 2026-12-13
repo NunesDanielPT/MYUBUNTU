@@ -63,8 +63,13 @@
     });
   }
 
+  // Which machine is shown: ?node=<id> routes every call through this server's /node/<id> proxy.
+  const NODE = new URLSearchParams(location.search).get('node') || '';
+  const CENTRAL = /^\/api\/(ui|machines)(\/|$|\?)/;
+  const P = (path) => (NODE && path.startsWith('/api/') && !CENTRAL.test(path) ? `/node/${NODE}${path}` : path);
+
   async function api(path, opts = {}) {
-    const r = await fetch(path, { ...opts, headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) } });
+    const r = await fetch(P(path), { ...opts, headers: { 'Content-Type': 'application/json', ...(opts.headers || {}) } });
     const ct = r.headers.get('content-type') || '';
     const body = ct.includes('json') ? await r.json() : await r.text();
     if (!r.ok) throw new Error((body && body.error) || body || `HTTP ${r.status}`);
@@ -73,7 +78,7 @@
 
   // ---------------- state ----------------
   const RING = 300;
-  const state = { nasRings: { cpu: [], mem: [], watts: [], temp: [] }, nasSnap: null, info: null, live: [], power: [], cpu: [], mem: [], temp: [], memTotal: 0, disk: {}, range: localStorage.getItem('range') || '30', hist: null };
+  const state = { gpu: [], plugRings: {}, plugs: [], nasRings: { cpu: [], mem: [], watts: [], temp: [] }, nasSnap: null, info: null, live: [], power: [], cpu: [], mem: [], temp: [], memTotal: 0, disk: {}, range: localStorage.getItem('range') || '30', hist: null };
 
   // charts
   const netBars = new BarChart($('#net-chart'), {
@@ -168,6 +173,7 @@
       sparkMem.set({ series: [{ data: state.mem, color: C.mem }], max: 100, axes: false, capacity: RING, fillA: 0.25, lineWidth: 1.5 });
     }
 
+    renderGpu(m.gpu || []);
     renderPower(m.power, m.sensors);
     renderDisks(m.fs, m.disks);
   }
@@ -296,7 +302,7 @@
 
   // ---------------- SSE ----------------
   function connect() {
-    const es = new EventSource('/api/stream');
+    const es = new EventSource(P('/api/stream'));
     es.addEventListener('hello', (e) => {
       const d = JSON.parse(e.data);
       state.info = d.info;
@@ -305,11 +311,15 @@
       state.cpu = (d.cpu || []).slice(-RING);
       state.mem = (d.mem || []).slice(-RING);
       state.temp = (d.temp || []).slice(-RING);
+      state.gpu = (d.gpu || []).slice(-RING);
+      state.plugRings = d.plugRings || {};
+      if (d.plugs) renderPlugs(d.plugs);
       if (d.nas) { state.nasRings = d.nas.rings || state.nasRings; renderNas(d.nas.enabled ? d.nas.snapshot : null, d.nas.enabled); }
       renderInfo();
       $('#net-ifaces').textContent = d.info.netIfaces && d.info.netIfaces.length ? `interfaces: ${d.info.netIfaces.join(', ')}` : '';
     });
     es.addEventListener('metrics', (e) => onMetrics(JSON.parse(e.data)));
+    es.addEventListener('plugs', (e) => { const l = JSON.parse(e.data); for (const p of l) if (p.ok && p.watts != null) push(state.plugRings[p.id] || (state.plugRings[p.id] = []), p.watts); renderPlugs(l); });
     es.addEventListener('nas', (e) => { const snap = JSON.parse(e.data); if (snap && snap.ok) pushNasRings(snap); renderNas(snap, !!snap); });
     es.addEventListener('speedtest', (e) => onSpeedEvent(JSON.parse(e.data)));
     es.onopen = () => { $('#conn').classList.add('on'); $('#conn span').textContent = 'ao vivo'; };
@@ -376,7 +386,7 @@
   }
   $('#dr-close').addEventListener('click', closeDrawer);
   $('#drawer-ov').addEventListener('click', closeDrawer);
-  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!$('#nas-modal').classList.contains('hidden')) $('#nas-modal').classList.add('hidden'); else if (!$('#logs').classList.contains('hidden')) closeLogs(); else if ($('#xp').classList.contains('on')) closeXp(); else closeDrawer(); } });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!$('#set-modal').classList.contains('hidden')) $('#set-modal').classList.add('hidden'); else if (!$('#nas-modal').classList.contains('hidden')) $('#nas-modal').classList.add('hidden'); else if (!$('#logs').classList.contains('hidden')) closeLogs(); else if ($('#xp').classList.contains('on')) closeXp(); else closeDrawer(); } });
 
   function switchTab(t) {
     $$('.dr-tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
@@ -543,7 +553,7 @@
     const pre = $('#logs-body');
     const atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 30;
     try {
-      const txt = await (await fetch(`/api/docker/containers/${logsC.id}/logs?tail=500`)).text();
+      const txt = await (await fetch(P(`/api/docker/containers/${logsC.id}/logs?tail=500`))).text();
       pre.textContent = txt || '(sem logs)';
       if (atBottom) pre.scrollTop = pre.scrollHeight;
     } catch (e) { pre.textContent = 'Erro: ' + e.message; }
@@ -661,7 +671,7 @@
       const pings = [];
       for (let i = 0; i < 16; i++) {
         const t0 = performance.now();
-        await fetch(`/api/lan/ping?_=${Math.random()}`, { cache: 'no-store' });
+        await fetch(P(`/api/lan/ping?_=${Math.random()}`), { cache: 'no-store' });
         pings.push(performance.now() - t0);
       }
       pings.shift();
@@ -691,7 +701,7 @@
       const worker = async () => {
         while (!ctrl.signal.aborted) {
           try {
-            const r = await fetch(`/api/lan/down?mb=400&_=${Math.random()}`, { cache: 'no-store', signal: ctrl.signal });
+            const r = await fetch(P(`/api/lan/down?mb=400&_=${Math.random()}`), { cache: 'no-store', signal: ctrl.signal });
             const rd = r.body.getReader();
             for (;;) { const { done, value } = await rd.read(); if (done) break; bytes += value.length; }
           } catch (_) { return; }
@@ -727,7 +737,7 @@
         let last = 0;
         x.upload.onprogress = (e) => { bytes += e.loaded - last; last = e.loaded; };
         x.onloadend = () => { xhrs.delete(x); send(); };
-        x.open('POST', `/api/lan/up?_=${Math.random()}`);
+        x.open('POST', P(`/api/lan/up?_=${Math.random()}`));
         xhrs.add(x);
         x.send(blob);
       };
@@ -773,6 +783,22 @@
       ],
     },
   };
+  XP.gpu = {
+    title: 'GPU',
+    metrics: [{ id: 'gpu', label: 'Utilização', color: '#e24d8b', max: 100, fmt: pctFmt, axis: (v) => `${v.toFixed(0)}%`, live: () => state.gpu }],
+  };
+  function plugXp(id) {
+    const p = state.plugs.find(x => x.id === id) || { name: 'Tomada' };
+    return {
+      title: `Tomada · ${p.name}`,
+      endpoint: `/api/plugs/${id}/history`,
+      step: 5,
+      metrics: [
+        { id: 'watts', label: 'Potência (W)', color: C.pw, fmt: (v) => `${v.toFixed(1)} W`, axis: (v) => `${v.toFixed(v < 10 ? 1 : 0)} W`, live: () => state.plugRings[id] || [], minMax: 5 },
+        { id: 'wh', label: 'Consumo (kWh)', color: C.pw, bars: true, fmt: (v) => fmtKwh(v), axis: (v) => fmtKwh(v), noLive: true },
+      ],
+    };
+  }
   XP.nas = {
     title: 'NAS',
     endpoint: '/api/nas/history',
@@ -818,6 +844,7 @@
   }
 
   function openXp(key) {
+    if (key.startsWith('plug:')) XP[key] = plugXp(key.slice(5));
     xp.key = key;
     xp.metric = 0;
     $('#xp-title').textContent = XP[key].title;
@@ -1013,11 +1040,11 @@
         <div class="fs-nums"><span><b>${fmtBytes(v.used || 0, 1)}</b> de ${fmtBytes(v.total, 1)}</span><span><b>${pct.toFixed(0)}%</b> · livre ${fmtBytes(v.free || 0, 1)}</span></div></div>`;
     }).join('');
     const disks = (snap.disks || []).map((d, i) => `<span>HD${i + 1} ${esc(d.model || d.vendor)} ${d.capacity ? esc(d.capacity) : ''}${d.temp != null ? ` · <b>${Math.round(d.temp)}°C</b>` : ''}</span>`).join('');
-    $('#nas-vols').innerHTML = (vols || '<div class="muted small">Sem volumes reportados por SNMP</div>') + (disks ? `<div class="nas-disks">${disks}</div>` : '');
+    $('#nas-vols').innerHTML = (vols || '<div class="muted small">Sem volumes: monta as partilhas da NAS (NFS/SMB) no servidor e aparecem aqui.</div>') + (disks ? `<div class="nas-disks">${disks}</div>` : '');
   }
 
   // settings modal
-  const NF = { enabled: '#nf-enabled', host: '#nf-host', community: '#nf-community', port: '#nf-port', name: '#nf-name', model: '#nf-model', bays: '#nf-bays', webUrl: '#nf-web', powerUrl: '#nf-plug', powerField: '#nf-field', powerBaseW: '#nf-base', powerDiskW: '#nf-disk', readTables: '#nf-tables' };
+  const NF = { enabled: '#nf-enabled', host: '#nf-host', community: '#nf-community', port: '#nf-port', name: '#nf-name', model: '#nf-model', bays: '#nf-bays', webUrl: '#nf-web', powerUrl: '#nf-plug', powerField: '#nf-field', powerBaseW: '#nf-base', powerDiskW: '#nf-disk', readTables: '#nf-tables', powerPlugId: '#nf-plugid' };
   function nfRead() {
     const o = {};
     for (const [k, sel] of Object.entries(NF)) o[k] = (sel === '#nf-enabled' || sel === '#nf-tables') ? $(sel).checked : $(sel).value;
@@ -1025,6 +1052,7 @@
   }
   async function openNasCfg() {
     $('#nf-test').innerHTML = '';
+    $('#nf-plugid').innerHTML = '<option value="">— nenhuma (usar URL ou estimativa) —</option>' + state.plugs.map(p => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
     try {
       const c = await api('/api/nas/config');
       for (const [k, sel] of Object.entries(NF)) { if (sel === '#nf-enabled') $(sel).checked = c.enabled || !c.host; else if (sel === '#nf-tables') $(sel).checked = !!c.readTables; else $(sel).value = c[k] ?? ''; }
@@ -1061,8 +1089,214 @@
   });
   $('#nas-img-empty').innerHTML = nasSvg(null, 4);
 
+  // ---------------- GPU ----------------
+  const sparkGpu = new LineChart($('#spark-gpu'), { tooltip: (i) => `<div class="t">GPU</div><b>${(state.gpu[i] || 0).toFixed(1)}%</b>` });
+  function renderGpu(list) {
+    state.hasGpu = list.length > 0;
+    applyModules();
+    if (!list.length) return;
+    const g = list[0];
+    if (g.busy != null) push(state.gpu, g.busy);
+    $('#gpu-name').textContent = g.name || g.vendor || 'GPU';
+    ring($('#ring-gpu'), g.busy || 0, '#e24d8b', g.busy != null ? `${g.busy.toFixed(0)}%` : '—', 'utilização');
+    $('#gpu-freq').textContent = g.freq != null ? `${Math.round(g.freq)}${g.freqMax ? ' / ' + Math.round(g.freqMax) : ''} MHz` : '—';
+    $('#gpu-temp').innerHTML = g.temp != null ? tempHtml(g.temp) : '—';
+    $('#gpu-w').textContent = g.watts != null ? `${g.watts.toFixed(1)} W` : '—';
+    const hasVram = g.vramTotal > 0;
+    $('#gpu-vram-line').classList.toggle('hidden', !hasVram);
+    if (hasVram) { $('#gpu-vram-bar').style.width = `${(g.vramUsed / g.vramTotal) * 100}%`; $('#gpu-vram').textContent = `${fmtBin(g.vramUsed)} / ${fmtBin(g.vramTotal)}`; }
+    $('#gpu-more').textContent = list.length > 1 ? 'Outras: ' + list.slice(1).map(x => `${x.name}${x.busy != null ? ' ' + x.busy.toFixed(0) + '%' : ''}`).join(' · ') : '';
+    sparkGpu.set({ series: [{ data: state.gpu, color: '#e24d8b' }], max: 100, axes: false, capacity: RING, fillA: 0.25, lineWidth: 1.5 });
+  }
+
+  // ---------------- modules (show / hide sections) ----------------
+  const MODS = [
+    { id: 'net', label: 'Tráfego de rede', ico: '🌐' }, { id: 'cpu', label: 'CPU', ico: '🧠' }, { id: 'mem', label: 'Memória RAM', ico: '🧮' },
+    { id: 'power', label: 'Energia', ico: '⚡' }, { id: 'gpu', label: 'GPU', ico: '🎮' }, { id: 'nas', label: 'NAS', ico: '🗄️' },
+    { id: 'plugs', label: 'Tomadas inteligentes', ico: '🔌' }, { id: 'disks', label: 'Discos', ico: '💽' }, { id: 'stacks', label: 'Stacks & Containers', ico: '🐳' },
+    { id: 'speedtest', label: 'Speedtest', ico: '🚀' },
+  ];
+  let uiAll = {};
+  const nodeKey = NODE || 'local';
+  const modOn = (id) => !uiAll[nodeKey] || !uiAll[nodeKey].modules || uiAll[nodeKey].modules[id] !== false;
+  function applyModules() {
+    $$('[data-mod]').forEach(el => {
+      const id = el.dataset.mod;
+      el.classList.toggle('mod-off', !modOn(id) || (id === 'gpu' && !state.hasGpu));
+    });
+  }
+  function renderMods() {
+    $('#mods').innerHTML = MODS.map(m => `<label class="mod"><span class="mod-ico">${m.ico}</span><span class="mod-l">${esc(m.label)}${m.id === 'gpu' && !state.hasGpu ? '<small>nenhuma GPU detetada</small>' : ''}</span>
+      <span class="switch"><input type="checkbox" data-m="${m.id}" ${modOn(m.id) ? 'checked' : ''}><i></i></span></label>`).join('');
+  }
+  $('#mods').addEventListener('change', async (e) => {
+    const id = e.target.dataset.m;
+    if (!id) return;
+    const cur = uiAll[nodeKey] || { modules: {} };
+    cur.modules = { ...(cur.modules || {}), [id]: e.target.checked };
+    uiAll[nodeKey] = cur;
+    applyModules();
+    try { uiAll = await api('/api/ui', { method: 'PUT', body: JSON.stringify({ node: nodeKey, settings: cur }) }); } catch (err) { toast(err.message, 'err'); }
+  });
+  async function loadUi() { try { uiAll = await api('/api/ui'); } catch (_) { uiAll = {}; } applyModules(); }
+
+  // ---------------- settings modal ----------------
+  function setTab(t) {
+    $$('#set-tabs button').forEach(b => b.classList.toggle('on', b.dataset.t === t));
+    ['mods', 'machines', 'plugs'].forEach(x => $(`#set-${x}`).classList.toggle('hidden', x !== t));
+    if (t === 'mods') renderMods();
+    if (t === 'machines') loadMachines();
+    if (t === 'plugs') loadPlugCfg();
+  }
+  function openSettings(tab = 'mods') {
+    $('#set-node').textContent = state.info ? `${state.info.hostname}${NODE ? ' (máquina remota)' : ''}` : '';
+    $('#set-modal').classList.remove('hidden');
+    setTab(tab);
+  }
+  $('#settings-btn').addEventListener('click', () => openSettings());
+  $('#set-close').addEventListener('click', () => $('#set-modal').classList.add('hidden'));
+  $('#set-modal').addEventListener('click', (e) => { if (e.target.id === 'set-modal') $('#set-modal').classList.add('hidden'); });
+  $('#set-tabs').addEventListener('click', (e) => { if (e.target.dataset.t) setTab(e.target.dataset.t); });
+
+  // ---------------- machines ----------------
+  let machinesList = [];
+  let localName = '';
+  async function loadMachines() {
+    try { machinesList = await api('/api/machines'); } catch (_) { machinesList = []; }
+    $('#mach-list').innerHTML = machinesList.map(m => `<div class="mach">
+        <i class="dot ${m.online ? 'on' : 'off'}"></i>
+        <div class="grow"><b>${esc(m.name)}</b><small>${esc(m.url)}${m.hostname ? ' · ' + esc(m.hostname) : ''}${m.online === false ? ' · offline: ' + esc(m.error || '') : ''}</small></div>
+        <a class="btn" href="?node=${m.id}">Abrir</a>
+        <button class="btn icon ghost danger" data-del="${m.id}" title="Remover">✕</button></div>`).join('') || '<div class="muted small">Ainda não juntaste outras máquinas.</div>';
+    renderNodeMenu();
+  }
+  $('#mach-list').addEventListener('click', async (e) => {
+    const id = e.target.dataset.del;
+    if (!id) return;
+    const m = machinesList.find(x => x.id === id);
+    if (!(await ask('Remover máquina', `Remover <b>${esc(m.name)}</b> desta lista? (A máquina e o histórico dela não são apagados.)`, { okLabel: 'Remover', danger: true })).ok) return;
+    await api(`/api/machines/${id}`, { method: 'DELETE' });
+    loadMachines();
+  });
+  const mfRead = () => ({ name: $('#mf-name').value, url: $('#mf-url').value, user: $('#mf-user').value, pass: $('#mf-pass').value });
+  $('#mf-try').addEventListener('click', async () => {
+    const box = $('#mf-test');
+    box.innerHTML = '<span><span class="spin"></span> a testar…</span>';
+    try { const r = await api('/api/machines/test', { method: 'POST', body: JSON.stringify(mfRead()) }); box.innerHTML = `<span class="ok">✓ Ligado a ${esc(r.hostname)} · ${esc(r.os || '')}</span>`; }
+    catch (err) { box.innerHTML = `<span class="no">✕ ${esc(err.message)}</span>`; }
+  });
+  $('#mf-add').addEventListener('click', async () => {
+    const box = $('#mf-test');
+    box.innerHTML = '<span><span class="spin"></span> a adicionar…</span>';
+    try {
+      const m = await api('/api/machines', { method: 'POST', body: JSON.stringify(mfRead()) });
+      box.innerHTML = `<span class="ok">✓ ${esc(m.name)} adicionada</span>`;
+      ['#mf-name', '#mf-url', '#mf-user', '#mf-pass'].forEach(x => { $(x).value = ''; });
+      loadMachines();
+    } catch (err) { box.innerHTML = `<span class="no">✕ ${esc(err.message)}</span>`; }
+  });
+
+  function renderNodeMenu() {
+    const cur = NODE;
+    const items = [`<a class="nm ${!cur ? 'on' : ''}" href="${location.pathname}"><i class="dot on"></i><span><b>${esc(localName || 'Este servidor')}</b><small>este servidor</small></span></a>`]
+      .concat(machinesList.map(m => `<a class="nm ${cur === m.id ? 'on' : ''}" href="?node=${m.id}"><i class="dot ${m.online ? 'on' : 'off'}"></i><span><b>${esc(m.name)}</b><small>${esc(m.hostname || m.url)}</small></span></a>`));
+    items.push('<button class="nm add" id="nm-manage">⚙ Gerir máquinas…</button>');
+    $('#node-menu').innerHTML = items.join('');
+    $('#node-btn').classList.toggle('multi', machinesList.length > 0 || !!cur);
+  }
+  $('#node-btn').addEventListener('click', (e) => { e.stopPropagation(); loadMachines(); $('#node-menu').classList.toggle('hidden'); });
+  document.addEventListener('click', (e) => {
+    if (e.target.id === 'nm-manage') { $('#node-menu').classList.add('hidden'); openSettings('machines'); return; }
+    if (!e.target.closest('#node-menu')) $('#node-menu').classList.add('hidden');
+  });
+  async function loadLocalName() {
+    try { const j = await (await fetch('/api/info')).json(); localName = (j.info && j.info.hostname || '').toUpperCase(); } catch (_) { /* ignore */ }
+    if (NODE) await loadMachines(); else { try { machinesList = await api('/api/machines'); } catch (_) { /* ignore */ } renderNodeMenu(); }
+  }
+
+  // ---------------- smart plugs ----------------
+  const plugCharts = {};
+  const PLUG_SVG = '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M9 3v5M15 3v5M6 8h12v3a6 6 0 0 1-12 0z"/><path d="M12 17v4"/></svg>';
+  function renderPlugs(list) {
+    state.plugs = list;
+    const box = $('#plugs');
+    const total = list.filter(p => p.ok && p.watts != null).reduce((a, p) => a + p.watts, 0);
+    $('#plugs-total').textContent = list.length ? `total agora ${total.toFixed(1)} W` : '';
+    if (!list.length) { box.innerHTML = '<div class="empty">Ainda não há tomadas. Adiciona uma Shelly ou Tasmota para veres o consumo real de cada aparelho.</div>'; Object.keys(plugCharts).forEach(k => delete plugCharts[k]); return; }
+    const ids = list.map(p => p.id);
+    [...box.children].forEach(el => { if (!el.dataset.id || !ids.includes(el.dataset.id)) { el.remove(); delete plugCharts[el.dataset.id]; } });
+    for (const p of list) {
+      let el = box.querySelector(`[data-id="${p.id}"]`);
+      if (!el) {
+        el = document.createElement('div');
+        el.className = 'plug';
+        el.dataset.id = p.id;
+        el.innerHTML = `<div class="plug-top"><div class="plug-ico">${PLUG_SVG}</div><div class="grow"><b class="pn"></b><small class="pt"></small></div>
+          <label class="switch ${p.canToggle ? '' : 'hidden'}" title="Ligar / desligar"><input type="checkbox"><i></i></label></div>
+          <div class="plug-w"><b class="pw">—</b><span>W</span></div>
+          <div class="plug-meta pm"></div>
+          <canvas class="spark"></canvas>
+          <div class="plug-foot"><span class="pe muted small"></span><button class="btn xp-btn" data-xp="plug:${p.id}">⤢ Histórico</button></div>`;
+        box.appendChild(el);
+        el.querySelector('input').addEventListener('change', (e) => togglePlug(p.id, e.target));
+        plugCharts[p.id] = new LineChart(el.querySelector('canvas'), { tooltip: (i) => `<b>${(state.plugRings[p.id] || [])[i]?.toFixed(1)} W</b>` });
+      }
+      el.classList.toggle('off', p.on === false);
+      el.classList.toggle('err', !p.ok);
+      el.querySelector('.pn').textContent = p.name;
+      el.querySelector('.pt').textContent = `${p.typeLabel || p.type} · ${p.host}`;
+      const inp = el.querySelector('input');
+      if (document.activeElement !== inp && p.on != null) inp.checked = !!p.on;
+      el.querySelector('.pw').textContent = p.ok && p.watts != null ? p.watts.toFixed(1) : '—';
+      el.querySelector('.pm').textContent = [`hoje ${fmtKwh(p.todayWh || 0)}`, `24 h ${fmtKwh(p.last24Wh || 0)}`, p.voltage ? `${Math.round(p.voltage)} V` : '', p.temp != null ? `${Math.round(p.temp)} °C` : ''].filter(Boolean).join(' · ');
+      el.querySelector('.pe').textContent = p.ok ? (p.on === false ? 'desligada' : '') : `sem ligação: ${p.error || ''}`;
+      const ring = state.plugRings[p.id] || [];
+      plugCharts[p.id].set({ series: [{ data: ring, color: C.pw }], axes: false, capacity: RING, fillA: 0.3, lineWidth: 1.5, max: Charts.niceMax(Math.max(5, ...ring) * 1.1) });
+    }
+  }
+  async function togglePlug(id, input) {
+    const p = state.plugs.find(x => x.id === id);
+    const on = input.checked;
+    if (!on && !(await ask('Desligar tomada', `Desligar <b>${esc(p.name)}</b>? O aparelho ligado a esta tomada fica sem energia.`, { okLabel: 'Desligar', danger: true })).ok) { input.checked = true; return; }
+    try { await api(`/api/plugs/${id}/toggle`, { method: 'POST', body: JSON.stringify({ on }) }); toast(`${p.name}: ${on ? 'ligada' : 'desligada'}`, 'ok'); }
+    catch (e) { input.checked = !on; toast(e.message, 'err'); }
+  }
+  $('#plugs-add').addEventListener('click', () => openSettings('plugs'));
+
+  async function loadPlugCfg() {
+    try {
+      const r = await api('/api/plugs');
+      const sel = $('#pf-type');
+      if (sel.options.length < 2) sel.innerHTML = '<option value="auto">Detetar automaticamente</option>' + Object.entries(r.types).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
+      $('#plug-list').innerHTML = r.plugs.map(p => `<div class="mach"><i class="dot ${p.ok ? 'on' : 'off'}"></i>
+        <div class="grow"><b>${esc(p.name)}</b><small>${esc(p.typeLabel || p.type)} · ${esc(p.host)}${p.ok && p.watts != null ? ' · ' + p.watts.toFixed(1) + ' W' : ''}</small></div>
+        <button class="btn icon ghost danger" data-pdel="${p.id}" title="Remover">✕</button></div>`).join('') || '<div class="muted small">Sem tomadas.</div>';
+    } catch (e) { $('#plug-list').innerHTML = `<div class="no">${esc(e.message)}</div>`; }
+  }
+  $('#plug-list').addEventListener('click', async (e) => {
+    const id = e.target.dataset.pdel;
+    if (!id) return;
+    const p = state.plugs.find(x => x.id === id) || { name: 'tomada' };
+    if (!(await ask('Remover tomada', `Remover <b>${esc(p.name)}</b> do MYUBUNTU? (A tomada continua a funcionar normalmente.)`, { okLabel: 'Remover', danger: true })).ok) return;
+    await api(`/api/plugs/${id}`, { method: 'DELETE' });
+    loadPlugCfg();
+  });
+  $('#pf-add').addEventListener('click', async () => {
+    const box = $('#pf-test');
+    const body = { name: $('#pf-name').value, host: $('#pf-host').value, type: $('#pf-type').value, channel: $('#pf-channel').value, user: $('#pf-user').value, pass: $('#pf-pass').value, field: $('#pf-field').value };
+    box.innerHTML = '<span><span class="spin"></span> a procurar a tomada…</span>';
+    try {
+      const p = await api('/api/plugs', { method: 'POST', body: JSON.stringify(body) });
+      box.innerHTML = `<span class="ok">✓ ${esc(p.name)} adicionada</span>`;
+      ['#pf-name', '#pf-host', '#pf-user', '#pf-pass', '#pf-field'].forEach(x => { $(x).value = ''; });
+      loadPlugCfg();
+    } catch (e) { box.innerHTML = `<span class="no">✕ ${esc(e.message)}</span>`; }
+  });
+
   // ---------------- boot ----------------
   setRange(state.range);
+  loadUi();
+  loadLocalName();
   connect();
   loadStacks();
   loadServers();

@@ -2,7 +2,7 @@
 // System metric history (CPU %, RAM %, watts, CPU temp): per-minute ring (24 h), hourly (120 days), daily (800 days).
 const { dayKey, hourKey, loadJSON, saveJSON } = require('./util');
 
-const KEYS = ['cpu', 'mem', 'watts', 'temp'];
+const KEYS = ['cpu', 'mem', 'watts', 'temp', 'gpu'];
 const HOURS_KEEP = 121 * 24;
 const DAYS_KEEP = 800;
 const pad = (n) => String(n).padStart(2, '0');

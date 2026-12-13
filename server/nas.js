@@ -6,6 +6,7 @@ const http = require('http');
 const https = require('https');
 const { loadJSON, saveJSON } = require('./util');
 const { createStore } = require('./sysstore');
+const plugs = require('./plugs');
 
 const FILE = 'nas.json';
 const POLL_MS = 5000;
@@ -19,6 +20,7 @@ const DEFAULTS = {
   name: process.env.NAS_NAME || 'NAS',
   model: 'DNS-340L',
   bays: 4,
+  powerPlugId: '',       // one of the smart plugs added in the Plugs section
   powerUrl: '',          // Shelly / Tasmota / any JSON endpoint returning watts
   powerField: '',        // optional dot.path inside that JSON
   powerBaseW: 12,        // estimate: enclosure + board + fan
@@ -361,7 +363,11 @@ async function poll() {
 
     // power
     let power = null;
-    if (cfg.powerUrl) {
+    if (cfg.powerPlugId) {
+      const w = plugs.watts(cfg.powerPlugId);
+      if (w != null) power = { watts: w, source: 'plug' };
+    }
+    if (!power && cfg.powerUrl) {
       try {
         const w = Number(findWatts(await fetchJSON(cfg.powerUrl), cfg.powerField));
         if (Number.isFinite(w)) power = { watts: w, source: 'plug' };

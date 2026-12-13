@@ -27,9 +27,13 @@ Network traffic · CPU · RAM · disks · power draw · Portainer stacks · spee
 | 🌐 **Network traffic** | Download / upload per day, **daily peak speed**, live 1-second chart, history for **24 h · 5 · 10 · 30 · 60 · 120 days · year** with totals and averages. |
 | 🧠 **CPU** | Total and per-core load, load average, uptime, package temperature. |
 | 🧮 **RAM** | Used / available / cache, swap. |
+| 🎮 **GPU** | Intel iGPU (busy % from RC6 residency, frequency, power from RAPL *uncore*), AMD (`gpu_busy_percent`, VRAM, power, temperature), NVIDIA (`nvidia-smi`, when the NVIDIA runtime is enabled). With history. |
 | ⚡ **Power** | Live watts from Intel RAPL (`psys` platform power when available), 5-min avg/max, kWh per day, battery / AC state and fan RPM (MacBook `applesmc`). |
 | 📈 **History view** | Every system card has a **⤢ Histórico** button that expands it full-screen — average + peak lines, min/max with timestamps, busiest period, kWh bars per day/month — then **⤡ Minimizar** back. |
 | 🗄️ **NAS** | A compact NAS card (drawn 4-bay enclosure with per-disk LEDs and temperatures) with CPU, RAM, system temperature, fan, network, volumes and power — plus the same expandable history. Read over **SNMP**, configured from the dashboard (⚙). Tested target: D-Link ShareCenter **DNS-340L**. |
+| 🔌 **Smart plugs** | Shelly Gen1 / Gen2 / Plus / Pro and Tasmota are auto-detected from their IP (any JSON endpoint works too). Live watts, on/off switch, today / 24 h kWh and full history per plug. A plug can also be the NAS's power source. |
+| 🖥️ **Multiple machines** | Run MYUBUNTU on every machine, then add them in ⚙ → *Máquinas*. Click the server name at the top to switch — every machine gets its own page, all served from one dashboard (proxied, so only this one needs to be open). |
+| ⚙️ **Modules** | ⚙ → *Módulos*: turn every section on/off (network, CPU, RAM, power, GPU, NAS, plugs, disks, stacks, speed test), separately for each machine. |
 | 💽 **Disks** | Usage per filesystem (including NAS/CIFS/NFS mounts) and live read/write throughput per disk. |
 | 🐳 **Stacks & containers** | All Portainer stacks (and plain compose projects) as cards. Start / stop / restart / **recreate** (optional image pull), logs, per-container CPU / RAM, start/stop whole stacks. |
 | 📝 **Stack editor** | Edit the compose file and env vars and **redeploy** right from the dashboard. Git-based stacks redeploy from their repository. |
@@ -99,6 +103,37 @@ docker compose up -d --build
 
 ---
 
+## 🖥️ Multiple machines
+
+1. Deploy MYUBUNTU on the other machine (same compose; set `HOST_NAME` / `HOST_IP`, and `DASH_USER` / `DASH_PASSWORD` if you want).
+2. On your main dashboard: **⚙ → Máquinas** → name + address (e.g. `192.168.1.110:8088`) + user/password → **Testar** → **Adicionar**.
+3. Click the server name at the top (▾) and pick the machine. The URL becomes `?node=<id>` — bookmark it if you like.
+
+The main instance proxies everything (`/node/<id>/…`) to the other machine's MYUBUNTU, including the live stream, Portainer actions and the LAN speed test,
+so other machines don't need to be reachable from your browser — only from the main server.
+
+## 🔌 Smart plugs
+
+**⚙ → Tomadas** → IP of the plug → **Detetar & adicionar**. Supported: Shelly Gen1 (`/status`, `/relay/0`), Shelly Gen2/Plus/Pro (`/rpc/Switch.*`),
+Tasmota (`/cm?cmnd=…`), or "Outro" (any JSON URL + field path, read-only). Turning a plug off always asks for confirmation.
+Shelly Gen2 with authentication enabled uses digest auth, which isn't supported yet — leave auth off on the plug or use the LAN only.
+
+## 🎮 GPU
+
+Intel and AMD GPUs are read from `/sys` (already mounted). For an **NVIDIA** card, install the NVIDIA Container Toolkit and add to the service:
+
+```yaml
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu, utility]
+```
+
+---
+
 ## 🗄️ NAS monitoring
 
 1. **On the NAS** (D-Link ShareCenter web UI): *Management → System Management → SNMP* → **Enable**, community `public`
@@ -151,7 +186,10 @@ flowchart LR
 |---|---|---|
 | `GET` | `/api/stream` | SSE: `hello`, `metrics` (1 s), `speedtest` |
 | `GET` | `/api/net/history?range=today\|5\|10\|30\|60\|120\|year` | Network history |
-| `GET` | `/api/sys/history?range=…` | CPU / RAM / watts / temp history |
+| `GET` | `/api/sys/history?range=…` | CPU / RAM / watts / temp / GPU history |
+| `GET` `POST` `PUT` `DELETE` | `/api/plugs[/:id]` · `POST /api/plugs/:id/toggle` · `GET /api/plugs/:id/history` | Smart plugs |
+| `GET` `POST` `PUT` `DELETE` | `/api/machines[/:id]` · `/node/:id/*` | Other machines + proxy |
+| `GET` `PUT` | `/api/ui` | Visible modules per machine |
 | `GET` | `/api/docker/overview` | Stacks with containers |
 | `POST` | `/api/docker/containers/:id/{start,stop,restart,recreate}` | Container actions |
 | `GET` | `/api/docker/containers/:id/{logs,stats}` | Logs / stats |
